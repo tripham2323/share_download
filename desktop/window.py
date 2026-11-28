@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
     QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QScrollArea, QSizePolicy, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -24,6 +24,8 @@ from checkpoint import ResumeConflict, state_path_for
 from desktop.client_catalog import CatalogPage, CatalogWorker
 from desktop.config_form import ConfigForm
 from desktop.lan_connection import LanConnectionDialog
+from desktop.release_client import download_release_files, fetch_manifest, list_releases
+from desktop.release_views import ReleaseDetail, ReleasePanel, ReleaseTask
 from desktop.summary import SessionSummary
 from desktop.theme import MUTED, NEGATIVE, POSITIVE, STYLESHEET, WARNING
 from desktop.worker import DownloadWorker, MetadataWorker, ResumePreview, source_status
@@ -72,7 +74,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLESHEET)
         self.state = "idle"
         self._thread: QThread | None = None
-        self._worker: DownloadWorker | MetadataWorker | CatalogWorker | None = None
+        self._worker: DownloadWorker | MetadataWorker | CatalogWorker | ReleaseTask | None = None
         self._running = False
         self._close_after_work = False
         self._active_part: Path | None = None
@@ -92,6 +94,10 @@ class MainWindow(QMainWindow):
         self._failed_servers: set[str] = set()
         self._catalog_sources: tuple[ServerEndpoint, ...] = ()
         self._catalog_pending = False
+        self._release_pending = True
+        self._release_detail = None
+        self._downloading_release = False
+        self._showing_release = False
         self._lan_dialog = None
         self._build()
         self.poll_timer = QTimer(self)
@@ -136,7 +142,14 @@ class MainWindow(QMainWindow):
         self.catalog.refresh_requested.connect(self._open_catalog)
         self.catalog.connect_requested.connect(self._connect_lan)
         self.catalog.reset(False)
-        self.pages.addWidget(self.catalog)
+        self.release_panel = ReleasePanel(self)
+        self.release_panel.reload.connect(self._load_releases)
+        self.release_panel.open_release.connect(self._load_release_detail)
+        self.library = QTabWidget()
+        self.library.addTab(self.catalog, "Tệp lẻ")
+        self.library.addTab(self.release_panel, "Gói phát hành")
+        self.library.currentChanged.connect(lambda _: self._schedule_catalog())
+        self.pages.addWidget(self.library)
         self.pages.addWidget(self._overview())
         self.config_form = ConfigForm()
         config_page = QWidget()
@@ -327,7 +340,7 @@ class MainWindow(QMainWindow):
         for n, button in enumerate(self.nav_buttons):
             button.setChecked(n == active_nav)
         self.nav_buttons[active_nav].setFocus()
-        if index == 0 and self._catalog_pending:
+        if index == 0:
             self._schedule_catalog()
 
     def _schedule_catalog(self) -> None:
@@ -335,7 +348,12 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._load_pending_catalog)
 
     def _load_pending_catalog(self) -> None:
-        if self._catalog_pending and self.pages.currentIndex() == 0:
+        if self._running or self.pages.currentIndex() != 0:
+            return
+        if self.library.currentIndex() == 1:
+            if self._release_pending:
+                self._load_releases()
+        elif self._catalog_pending:
             self._open_catalog()
 
     def showEvent(self, event) -> None:
@@ -349,10 +367,14 @@ class MainWindow(QMainWindow):
         if sources != self._catalog_sources:
             self._catalog_sources = sources
             self._catalog_pending = bool(sources)
+            self._release_pending = True
+            self._release_detail = None
+            self.release_panel.set_offers((), ())
             self._cancel_catalog()
             self.catalog.reset(bool(sources))
             self._schedule_catalog()
         if not self._running:
+            self._showing_release = False
             self._resume_preview = None
             self.resume_banner.hide()
             self._server_rows.clear()
@@ -375,7 +397,7 @@ class MainWindow(QMainWindow):
             config = self.config_form.to_client_config()
         except ValueError:
             config = None
-        if not self._running:
+        if not self._running and not self._showing_release:
             self.file_title.setText(filename or "Chưa chọn tệp")
             self.file_title.setToolTip(filename)
             output = self.config_form.output_input.text().strip()
@@ -398,6 +420,7 @@ class MainWindow(QMainWindow):
                                      and preview in {"none", "valid"})
         self.check_button.setEnabled(config is not None and not self._running)
         self.catalog.set_available(bool(sources) and not self._running)
+        self.release_panel.set_available(bool(sources) and not self._running)
 
     def _populate_servers(self, sources: tuple[ServerEndpoint, ...]) -> None:
         self.server_table.setRowCount(len(sources))
@@ -498,6 +521,120 @@ class MainWindow(QMainWindow):
         self._show_page(0)
         return True
 
+    def _release_task(self, work, on_result):
+        worker = ReleaseTask(work)
+        def connect(w, thread):
+            w.finished.connect(on_result)
+            w.finished.connect(thread.quit)
+        self._launch(worker, connect)
+
+    def _release_timeouts(self):
+        return self.config_form.connect_timeout.value(), self.config_form.read_timeout.value()
+
+    def _load_releases(self):
+        sources = self._catalog_sources
+        if self._running or not sources:
+            return
+        self._release_pending = False
+        control = self._controller = DownloadController()
+        timeouts = self._release_timeouts()
+        self.release_panel.status.setText("Đang kiểm tra danh mục gói phát hành…")
+        self._release_task(lambda _: list_releases(sources, *timeouts, control), self._releases_loaded)
+
+    def _releases_loaded(self, result, error):
+        if self._close_after_work or self._release_pending:
+            return
+        if error:
+            self.release_panel.status.setText(f"Không đọc được danh mục gói: {error}")
+        else:
+            self.release_panel.set_offers(*result)
+
+    def _load_release_detail(self, offer):
+        if self._running:
+            return
+        control = self._controller = DownloadController()
+        timeouts = self._release_timeouts()
+        self.release_panel.status.setText("Đang đối chiếu danh sách tệp của phiên bản…")
+        self._release_task(lambda _: (fetch_manifest(offer, *timeouts, control), len(offer.sources)),
+                           self._release_loaded)
+
+    def _release_loaded(self, result, error):
+        if error:
+            self.release_panel.status.setText(str(error))
+        elif not self._close_after_work and not self._release_pending:
+            self._release_detail = result
+            self.release_panel.status.setText("Đã đọc danh sách tệp của phiên bản.")
+
+    def _show_release_detail(self):
+        if self._running or self._close_after_work or self._release_detail is None:
+            return
+        (manifest, source_count), self._release_detail = self._release_detail, None
+        detail = ReleaseDetail(self, manifest, source_count)
+        if not detail.exec():
+            return
+        root = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu gói", str(APP_DIR / "downloads"))
+        if root:
+            self._start_release_download(manifest, detail.selected, Path(root))
+
+    def _start_release_download(self, manifest, files, root):
+        if self._running or not self._catalog_sources or not files:
+            return
+        config = ClientConfig(self._catalog_sources, files[0].transfer_name, root,
+                              self.config_form.chunk_size.value(), *self._release_timeouts(),
+                              self.config_form.reconnect_attempts.value())
+        control = self._controller = DownloadController()
+        self._downloading_release = True
+        self._showing_release = True
+        self._show_page(1)
+        self._reset_session(config)
+        self._active_part = None
+        target = root / manifest.package_id / manifest.version_id
+        self.path_label.setText(f"Lưu vào: {target}")
+        self.path_label.setToolTip(str(target))
+        worker = ReleaseTask(lambda task: download_release_files(
+            config, manifest, files, root, control, on_item=task.begin_item, on_event=task.tracker.event))
+
+        def connect(w, thread):
+            w.item.connect(self._release_item)
+            w.progress.connect(self._download_event)
+            w.finished.connect(self._release_download_done)
+            w.finished.connect(thread.quit)
+
+        self._launch(worker, connect)
+
+    def _release_item(self, index, total, filename):
+        self.file_title.setText(f"{index}/{total} · {filename}")
+        self.progress.setValue(0)
+        self.percent.setText("—")
+        self.status_label.setText("Đang kiểm tra tệp")
+        self._set_integrity("Chờ xác minh")
+        self._available_servers.clear()
+        self._last_bytes.clear()
+        self._rate_time = time.monotonic()
+        self._clear_live_rates()
+        self.available_value.setText(f"0 / {self._server_count}")
+        self.state = "downloading"
+        self._populate_servers(self._catalog_sources)
+
+    def _release_download_done(self, output, error):
+        self._downloading_release = False
+        self._clear_live_rates()
+        self.cancel_button.hide()
+        if error:
+            self.state = "cancelled" if isinstance(error, DownloadCancelled) else "error"
+            self.status_label.setText("Đã dừng" if self.state == "cancelled" else "Gói tải chưa hoàn tất")
+            self._set_integrity("Chưa hoàn tất")
+            self.progress_text.setText(f"{error} Tệp đã xác minh được giữ lại; tải lại cùng bản để tiếp tục.")
+        else:
+            self.state = "completed"
+            self.status_label.setText("Đã lưu các tệp đã chọn")
+            self.path_label.setText(f"Lưu vào: {output}")
+            self._set_integrity("Đã xác minh", "positive")
+            self.progress.setValue(1000)
+            self.percent.setText("100%")
+            self.progress_text.setText("Các tệp đã chọn đều khớp với phiên bản phát hành.")
+            self._log(f"Đã lưu gói: {output}")
+
     def _open_config(self):
         path, _ = QFileDialog.getOpenFileName(self, "Mở cấu hình", "", "JSON (*.json)")
         if path:
@@ -527,11 +664,15 @@ class MainWindow(QMainWindow):
         thread.started.connect(worker.run)
         done(worker, thread)
         thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._thread_done)
         thread.start()
 
     def _thread_done(self):
+        thread = self._thread
+        # Qt emits finished before native thread-local cleanup is complete.
+        # Keep the Python worker alive until Qt has finished disposing of it.
+        thread.wait()
+        thread.deleteLater()
         self._thread = None
         self._worker = None
         self._running = False
@@ -542,7 +683,9 @@ class MainWindow(QMainWindow):
         self._validate()
         if self._close_after_work:
             self.close()
-        elif self._catalog_pending:
+        elif self._release_detail is not None:
+            QTimer.singleShot(0, self._show_release_detail)
+        else:
             self._schedule_catalog()
 
     def _check_servers(self):
@@ -678,6 +821,7 @@ class MainWindow(QMainWindow):
     def _start_download(self, *, resume: bool = False, confirmed_reset: bool = False):
         if self._running:
             return
+        self._showing_release = False
         try:
             config = self.config_form.to_client_config()
         except ValueError:
@@ -809,7 +953,8 @@ class MainWindow(QMainWindow):
 
     def _poll_progress(self, *, force_rate: bool = False):
         worker = self._worker
-        if not isinstance(worker, DownloadWorker) or self.state != "downloading":
+        if self.state != "downloading" or not (isinstance(worker, DownloadWorker)
+                or (isinstance(worker, ReleaseTask) and self._downloading_release)):
             return
         latest, bytes_by_server, chunks_by_server = worker.snapshot()
         total_bytes = sum(bytes_by_server.values())
@@ -925,10 +1070,10 @@ class MainWindow(QMainWindow):
                     event.ignore()
                     return
             self._close_after_work = True
-            if isinstance(self._worker, DownloadWorker):
+            if isinstance(self._worker, DownloadWorker) or self._downloading_release:
                 self._cancel_download(confirm=False)
-            else:
-                self._cancel_catalog()
+            elif self._controller is not None:
+                self._controller.cancel()
             event.ignore()
             self.status_label.setText("Đang chờ công việc kết thúc")
         else:

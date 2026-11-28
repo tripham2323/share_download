@@ -123,7 +123,7 @@ class DesktopConfigTests(unittest.TestCase):
             window.show()
             self.app.processEvents()
             self.wait_idle(window)
-            page = window.pages.currentWidget()
+            page = window.pages.currentWidget().currentWidget()
             self.assertTrue(page.table.isVisible())
             page.search.setText("GUIDE")
             self.assertFalse(page.table.isRowHidden(0))

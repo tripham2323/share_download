@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from hashlib import sha256
+import json
 from pathlib import Path
 import socket
 import sqlite3
@@ -12,7 +13,9 @@ from typing import Any
 
 from file_store import FileStore, StoredFile
 from file_utils import sha256_file
-from protocol import MAX_CHUNK_SIZE, PROTOCOL_VERSION, ProtocolError, recv_frame, send_frame
+from protocol import (MAX_CHUNK_SIZE, MAX_HEADER_SIZE, PROTOCOL_VERSION, RELEASE_FILE_PAGE_SIZE,
+                      RELEASE_PAGE_SIZE, ProtocolError, recv_frame, send_frame)
+from release_manifest import is_release_id
 
 
 class RequestError(Exception):
@@ -203,6 +206,12 @@ class FileServer:
         if message_type == "LIST_FILES":
             self._send_catalogue(client, header)
             return
+        if message_type == "LIST_RELEASES":
+            self._send_release_list(client, header)
+            return
+        if message_type == "GET_RELEASE_MANIFEST":
+            self._send_release_manifest(client, header)
+            return
         raise RequestError("INVALID_REQUEST", f"unsupported message type: {message_type}")
 
     @staticmethod
@@ -213,7 +222,7 @@ class FileServer:
         name = header.get("filename")
         if isinstance(name, str):
             if self._store is not None:
-                entry = self._store.get(name)
+                entry = self._store.get_transfer(name)
                 if entry is not None:
                     return entry
             elif self.file_path is not None and self.file_path.name == name:
@@ -235,6 +244,54 @@ class FileServer:
             "version": PROTOCOL_VERSION, "type": "FILE_LIST", "status": "OK",
             "files": [self._metadata(entry) for entry in entries[:page_size]],
             "next_after": entries[page_size - 1].name if len(entries) > page_size else None,
+        })
+
+    @staticmethod
+    def _release_page_prefix(entries: list[dict], limit: int, response: dict) -> list[dict]:
+        def json_size(value: object) -> int:
+            return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+        # Room for the array key, next cursor and the frame's payload_length.
+        remaining = MAX_HEADER_SIZE - json_size(response) - 256
+        count = 0
+        for entry in entries[:limit]:
+            remaining -= json_size(entry) + 1
+            if remaining < 0:
+                break
+            count += 1
+        return entries[:count]
+
+    def _send_release_list(self, client: socket.socket, header: dict[str, Any]) -> None:
+        after = header.get("after")
+        if after is not None and not is_release_id(after):
+            raise RequestError("INVALID_REQUEST", "invalid release catalogue cursor")
+        entries = self._store.release_page(after, RELEASE_PAGE_SIZE + 1) if self._store is not None else []
+        response = {"version": PROTOCOL_VERSION, "type": "RELEASE_LIST", "status": "OK"}
+        page = self._release_page_prefix(entries, RELEASE_PAGE_SIZE, response)
+        send_frame(client, {
+            **response, "releases": page,
+            "next_after": page[-1]["version_id"] if len(page) < len(entries) else None,
+        })
+
+    def _send_release_manifest(self, client: socket.socket, header: dict[str, Any]) -> None:
+        version_id = header.get("version_id")
+        after = header.get("after")
+        start = 0 if after is None else after
+        if not is_release_id(version_id) or type(start) is not int or start < 0:
+            raise RequestError("INVALID_REQUEST", "invalid release manifest request")
+        manifest = self._store.get_release(version_id) if self._store is not None else None
+        if manifest is None:
+            raise RequestError("FILE_NOT_FOUND", "requested release is not configured")
+        if start >= len(manifest.files):
+            raise RequestError("INVALID_REQUEST", "invalid release manifest cursor")
+        response = {"version": PROTOCOL_VERSION, "type": "RELEASE_MANIFEST",
+                    "status": "OK", "release": manifest.summary()}
+        entries = [item.to_dict() for item in manifest.files[start:start + RELEASE_FILE_PAGE_SIZE]]
+        page = self._release_page_prefix(entries, RELEASE_FILE_PAGE_SIZE, response)
+        next_index = start + len(page)
+        send_frame(client, {
+            **response, "files": page,
+            "next_after": next_index if next_index < len(manifest.files) else None,
         })
 
     def _send_chunk(self, client: socket.socket, header: dict[str, Any]) -> None:

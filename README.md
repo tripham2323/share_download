@@ -46,6 +46,17 @@ Chỉ số `3/3` là ba bản sao đã xác nhận SHA-256, **không** phải ba
 SDP phục vụ tải trên LAN tin cậy; kênh phát hành riêng dùng TLS và lời mời theo node.
 Giới hạn mỗi tệp nhập kho là 4 GiB.
 
+### Công bố gói có phiên bản
+
+Trên server, chọn **Tạo gói…**, điền tên, phiên bản và ghi chú, rồi chọn hoặc kéo
+thả các tệp. Chọn **Cả cụm** để S1 điều phối sao chép; bỏ chọn để chỉ lưu trên
+máy hiện tại. Gói đã công bố không bị ghi đè. Bảng **Gói phát hành** hiển thị
+số máy xác nhận bản sao, không phải số máy đang online.
+
+Trên client, mở **Kho tệp → Gói phát hành**, chọn phiên bản, rồi **Tải cả gói**
+hoặc **Tải tệp đã chọn**. Khi gián đoạn, chọn lại cùng phiên bản và cùng thư
+mục: app giữ các tệp đã xác minh và tiếp tục tệp còn dở theo checkpoint.
+
 ## Tính năng
 
 - Chọn tệp từ danh mục và tải đồng thời từ các server có cùng phiên bản.

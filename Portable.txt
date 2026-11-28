@@ -20,6 +20,11 @@ Ba may LAN:
    Bam Kiem tra ket noi > Dung kho nay, roi chon tep.
    Tu tim can server chon IPv4 LAN cu the va cho phep tu tim.
 
+Goi co phien ban:
+1. Tren server: Tao goi > chon tep, ten, phien ban va pham vi > Cong bo.
+2. Tren client: Kho tep > Goi phat hanh > chon ban > Tai ca goi hoac
+   Tai tep da chon. Chon lai cung ban va thu muc de tai tiep.
+
 server-data chua du lieu va thong tin rieng. Khong phat tan lai
 thu muc da chay server-data, loi moi rieng, hoac tep da tai.
 Giu _internal de chay; khong sua tep ben trong _internal.

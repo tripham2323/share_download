@@ -291,6 +291,7 @@ def download(
     controller: DownloadController | None = None,
     resume: bool = False,
     save_checkpoint: bool = False,
+    expected: FileMetadata | None = None,
 ) -> DownloadResult:
     event_lock = threading.Lock()
 
@@ -303,7 +304,13 @@ def download(
 
     metadata_results = _query_all_metadata(config, emit, control)
     control.check()
-    metadata, endpoints = select_consistent_servers(metadata_results)
+    if expected is None:
+        metadata, endpoints = select_consistent_servers(metadata_results)
+    else:
+        endpoints = [endpoint for endpoint, item in metadata_results if item == expected]
+        if not endpoints:
+            raise DownloadError("Không có nguồn khớp với phiên bản đã chọn.", code="METADATA_CONFLICT")
+        metadata = expected
     chunks = build_chunks(metadata.file_size, config.chunk_size)
     part_path = config.output.with_name(config.output.name + ".part")
     identity = CheckpointIdentity(metadata.filename, metadata.file_size,
@@ -324,11 +331,8 @@ def download(
                        message=f"{metadata.file_size} bytes; SHA-256 {metadata.file_sha256}"))
     responded = {endpoint for endpoint, _ in metadata_results}
     for endpoint in config.servers:
-        if endpoint not in endpoints:
-            unavailable = endpoint not in responded
-            emit(DownloadEvent("server_unavailable" if unavailable else "server_excluded",
-                               server=endpoint.name,
-                               message="No metadata response" if unavailable else "Different file version"))
+        if endpoint in responded and endpoint not in endpoints:
+            emit(DownloadEvent("server_excluded", server=endpoint.name, message="Different file version"))
     control.check()
     stats = {endpoint.name: _WorkerStats() for endpoint in endpoints}
 
@@ -429,7 +433,7 @@ def _query_all_metadata(
                 results.append(future.result())
             except DownloadError as exc:
                 if emit is not None:
-                    emit(DownloadEvent("server_failed", server=futures[future].name,
+                    emit(DownloadEvent("server_unavailable", server=futures[future].name,
                                        message=str(exc), error_code=exc.code))
     return results
 

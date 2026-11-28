@@ -58,6 +58,10 @@ QPushButton#danger {{ color: {NEGATIVE}; }}
 QPushButton#nav {{ background: transparent; border-color: transparent; }}
 QPushButton#nav:hover, QPushButton#nav:checked {{ background: {RAISED}; }}
 QPushButton#nav:checked {{ font-weight: 600; }}
+QTabWidget::pane {{ border: 0; background: {GROUND}; }}
+QTabBar::tab {{ background: {GROUND}; color: {MUTED}; padding: 8px 16px; border-bottom: 2px solid {BORDER}; }}
+QTabBar::tab:selected {{ color: {INK}; border-bottom-color: {INK}; }}
+QTabBar::tab:hover {{ background: {RAISED}; }}
 QPushButton:focus, QPushButton#nav:focus {{
     border: 2px solid #565656; padding: 5px 11px;
 }}
@@ -83,5 +87,6 @@ QHeaderView::section {{
     border-bottom: 1px solid {BORDER}; padding: 8px 6px; font-size: 12px;
 }}
 QTableView::item {{ padding: 4px 6px; border-bottom: 1px solid {RULE}; }}
+QTableView::item:selected {{ background: {RAISED}; color: {INK}; }}
 QListWidget::item {{ padding: 7px 10px; border-bottom: 1px solid {RULE}; }}
 """

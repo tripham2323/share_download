@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from client import ServerEndpoint
 from cluster_sync import ClusterService, ClusterSettings
 from desktop.theme import STYLESHEET
+from desktop.release_views import ReleaseComposer
 from file_store import FileStore
 from lan_discovery import ConnectionProfile, advertise, dump_profile, load_profile
 from runtime_paths import APP_DIR
@@ -44,13 +45,13 @@ class Node:
         self.credentials = directory / 'cluster.private.json'
         self.advertisement = None
 
-    def repository_id(self) -> str | None:
+    def repository_id(self) -> str:
         if self.cluster is not None:
-            return sha256(self.cluster.settings.certificate_pem.encode('ascii')).hexdigest()
+            return self.cluster.repository_id
         if self.credentials.is_file():
             settings = ClusterSettings.from_json(self.credentials.read_text(encoding='utf-8'))
             return sha256(settings.certificate_pem.encode('ascii')).hexdigest()
-        return None
+        return self.store.repository_id
 
     def install(self, settings: ClusterSettings) -> None:
         if settings.node_id != self.name:
@@ -147,6 +148,9 @@ class NodeWindow(QWidget):
         self.add_button.setObjectName('primary')
         self.add_button.clicked.connect(self._add)
         header.addWidget(self.add_button)
+        self.release_button = QPushButton('Tạo gói…')
+        self.release_button.clicked.connect(self._compose_release)
+        header.addWidget(self.release_button)
         content.addLayout(header)
         self.notice = _label('Chưa bật phục vụ.', 'muted')
         content.addWidget(self.notice)
@@ -193,9 +197,21 @@ class NodeWindow(QWidget):
         self.files.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.files.verticalHeader().setDefaultSectionSize(34)
         self.files.itemDoubleClicked.connect(self._copy_hash)
-        content.addWidget(self.files, 3)
+        self.package_rows = QTableWidget(0, 5)
+        self.package_rows.setHorizontalHeaderLabels(('Gói', 'Phiên bản', 'Tệp', 'Dung lượng', 'Bản sao'))
+        self.package_rows.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.package_rows.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.package_rows.setShowGrid(False)
+        self.package_rows.verticalHeader().hide()
+        self.package_rows.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.package_rows.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.library = QTabWidget()
+        self.library.addTab(self.files, 'Tệp lẻ')
+        self.library.addTab(self.package_rows, 'Gói phát hành')
+        content.addWidget(self.library, 3)
         self.empty = _label('Kho trống. Chọn Thêm tệp để bắt đầu.', 'muted')
         content.addWidget(self.empty)
+        self.library.currentChanged.connect(self._update_empty_state)
 
         buttons = QHBoxLayout()
         self.setup_button = QPushButton('Tạo cụm…' if name == 'S1' else 'Nhập lời mời…')
@@ -223,6 +239,7 @@ class NodeWindow(QWidget):
         self.sync_timer.timeout.connect(self._refresh)
         self.sync_timer.start()
         self._render()
+        self._render_packages()
         self._enable()
 
     def _record(self, text: str) -> None:
@@ -277,6 +294,7 @@ class NodeWindow(QWidget):
         running = self.node.server is not None
         free = (self._job is None or self._action == 'Đồng bộ') and self._queued is None and not self._closing
         self.add_button.setEnabled(free)
+        self.release_button.setEnabled(free)
         self.service_button.setText('Dừng phục vụ' if running else 'Bật phục vụ')
         self.service_button.setEnabled(free)
         for widget in (self.host, self.port, self.profile_button, self.discovery):
@@ -402,6 +420,34 @@ class NodeWindow(QWidget):
                 self._refresh()
             self._submit('Phát hành' if cluster else 'Lưu tệp', add, done)
 
+    def _compose_release(self):
+        dialog = ReleaseComposer(self, self.node.cluster is not None)
+        if not dialog.exec():
+            return
+        name, version = dialog.name.text().strip(), dialog.version.text().strip()
+        notes, paths, sync = dialog.notes.toPlainText(), dialog.paths, dialog.replicate.isChecked()
+
+        def publish():
+            if sync:
+                if self.node.cluster is None:
+                    raise ValueError('Cần bật cụm trước khi phát hành.')
+                return self.node.cluster.publish_release(name, version, notes, paths)
+            return self.node.store.publish_release(name, version, notes, paths,
+                                                   repository_id=self.node.repository_id())
+
+        def done(result):
+            if sync:
+                status = f'{len(result.acknowledged)}/{len(NODES)} máy đã xác nhận bản sao.'
+            else:
+                status = 'Đã lưu gói trên máy này.'
+            self.notice.setText(f'{name} · {version} · {status}')
+            self._record(self.notice.text())
+            self._render_packages(published=result if sync else None)
+            self.library.setCurrentWidget(self.package_rows)
+            self._refresh()
+
+        self._submit('Công bố gói', publish, done)
+
     def _refresh(self):
         if self.node.cluster is None or self._closing:
             return
@@ -412,6 +458,7 @@ class NodeWindow(QWidget):
             count = sum(len(release.acknowledged) == len(NODES) for release in self._snapshot.releases)
             self.sync_status.setText(f'{count}/{len(self._snapshot.releases)} tệp đã đồng bộ 3/3 · cập nhật {datetime.now():%H:%M:%S}')
             self._render(entries)
+            self._render_packages()
         self._submit('Đồng bộ', query, updated)
 
     def _render(self, entries=None):
@@ -447,7 +494,50 @@ class NodeWindow(QWidget):
                 if text == 'Xung đột':
                     cell.setToolTip(conflicts[name])
                 self.files.setItem(row, column, cell)
-        self.empty.setVisible(self.files.rowCount() == 0)
+        self._update_empty_state()
+
+    def _render_packages(self, *, published=None):
+        snapshot = self._snapshot
+        replicated = {entry.manifest.version_id: entry for entry in snapshot.packages} if snapshot else {}
+        if published is not None:
+            replicated[published.manifest.version_id] = published
+        local_replicas = self.node.store.replicated_release_ids()
+        conflicts = snapshot.package_conflicts if snapshot else {}
+        local = {}
+        after = None
+        while entries := self.node.store.release_page(after, 100):
+            for entry in entries:
+                local[entry['version_id']] = entry
+            after = entries[-1]['version_id']
+        rows = []
+        for version_id in local.keys() | replicated.keys():
+            member = replicated.get(version_id)
+            release = local.get(version_id) or member.manifest.summary()
+            if member is not None:
+                status = f'{len(member.acknowledged)}/{len(NODES)} máy đã xác nhận'
+            elif version_id in local_replicas:
+                status = 'Bản sao cụm · Chưa cập nhật số xác nhận'
+            else:
+                status = 'Chỉ máy này'
+            if version_id in conflicts:
+                status = 'Xung đột bản sao: ' + conflicts[version_id]
+            elif version_id not in local:
+                status += ' · Đang chờ bản sao tại máy này'
+            rows.append((release['package_name'], release['version'], str(release['file_count']),
+                         f"{release['total_size']:,} B", status))
+        self.package_rows.setRowCount(len(rows))
+        for row, values in enumerate(sorted(rows, key=lambda item: (item[0].casefold(), item[1].casefold()))):
+            for column, text in enumerate(values):
+                self.package_rows.setItem(row, column, QTableWidgetItem(text))
+        self._update_empty_state()
+
+    def _update_empty_state(self):
+        if self.library.currentWidget() is self.package_rows:
+            self.empty.setText('Chưa có gói. Chọn Tạo gói để bắt đầu.')
+            self.empty.setVisible(self.package_rows.rowCount() == 0)
+        else:
+            self.empty.setText('Chưa có tệp lẻ. Chọn Thêm tệp để bắt đầu.')
+            self.empty.setVisible(self.files.rowCount() == 0)
 
     def _setup(self):
         if self.node.name == 'S1':

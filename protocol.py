@@ -9,6 +9,9 @@ from typing import Any
 PROTOCOL_VERSION = 1
 MAX_HEADER_SIZE = 65_536
 MAX_CHUNK_SIZE = 1_048_576
+# Package catalogue pages may be shorter when their UTF-8 header is large.
+RELEASE_PAGE_SIZE = 32
+RELEASE_FILE_PAGE_SIZE = 64
 _LENGTH = struct.Struct("!I")
 
 
