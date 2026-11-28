@@ -23,9 +23,12 @@ from client import (
 from checkpoint import ResumeConflict, state_path_for
 from desktop.client_catalog import CatalogPage, CatalogWorker
 from desktop.config_form import ConfigForm
+from desktop.lan_connection import LanConnectionDialog
 from desktop.summary import SessionSummary
 from desktop.theme import MUTED, NEGATIVE, POSITIVE, STYLESHEET, WARNING
 from desktop.worker import DownloadWorker, MetadataWorker, ResumePreview, source_status
+from lan_discovery import ConnectionProfile
+from runtime_paths import APP_DIR
 
 
 def label(text: str, object_name: str = "") -> QLabel:
@@ -89,6 +92,7 @@ class MainWindow(QMainWindow):
         self._failed_servers: set[str] = set()
         self._catalog_sources: tuple[ServerEndpoint, ...] = ()
         self._catalog_pending = False
+        self._lan_dialog = None
         self._build()
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(200)
@@ -130,7 +134,7 @@ class MainWindow(QMainWindow):
         self.catalog = CatalogPage(self)
         self.catalog.file_chosen.connect(self._catalog_selected)
         self.catalog.refresh_requested.connect(self._open_catalog)
-        self.catalog.connect_requested.connect(lambda: self._show_page(2))
+        self.catalog.connect_requested.connect(self._connect_lan)
         self.catalog.reset(False)
         self.pages.addWidget(self.catalog)
         self.pages.addWidget(self._overview())
@@ -140,6 +144,9 @@ class MainWindow(QMainWindow):
         config_layout.setContentsMargins(24, 20, 24, 24)
         config_layout.setSpacing(12)
         config_actions = QHBoxLayout()
+        connect_button = QPushButton("Kết nối kho LAN…")
+        connect_button.clicked.connect(self._connect_lan)
+        config_actions.addWidget(connect_button)
         config_actions.addWidget(label("Cấu hình tải", "pageTitle"))
         config_actions.addStretch()
         self.open_button = QPushButton("&Mở JSON…")
@@ -337,6 +344,8 @@ class MainWindow(QMainWindow):
 
     def _on_config_changed(self):
         sources = self.config_form.catalog_sources()
+        name = self.config_form.repository_name
+        self.catalog.title.setText(name or "Tệp trên máy chủ")
         if sources != self._catalog_sources:
             self._catalog_sources = sources
             self._catalog_pending = bool(sources)
@@ -466,6 +475,28 @@ class MainWindow(QMainWindow):
         self.config_form.output_input.setText(path)
         self._show_page(1)
         self._start_primary()
+
+    def _connect_lan(self) -> None:
+        if self._lan_dialog is None:
+            self._lan_dialog = LanConnectionDialog(self)
+            self._lan_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            self._lan_dialog.finished.connect(self._lan_closed)
+            self._lan_dialog.open()
+
+    def _lan_closed(self, _result: int) -> None:
+        self._lan_dialog = None
+
+    def apply_connection_profile(self, profile: ConnectionProfile) -> bool:
+        if self._running and not isinstance(self._worker, CatalogWorker):
+            self._lan_dialog.status.setText("Đợi phiên hiện tại kết thúc trước khi đổi kho.")
+            return False
+        try:
+            self.config_form.save_connection(profile, APP_DIR / "client_config.json")
+        except (OSError, ValueError) as error:
+            self._lan_dialog.status.setText(f"Không lưu được hồ sơ: {error}")
+            return False
+        self._show_page(0)
+        return True
 
     def _open_config(self):
         path, _ = QFileDialog.getOpenFileName(self, "Mở cấu hình", "", "JSON (*.json)")

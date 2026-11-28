@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from client import ClientConfig, ServerEndpoint, parse_config
+from lan_discovery import ConnectionProfile
 
 
 class ServerRow(QWidget):
@@ -49,6 +51,8 @@ class ServerRow(QWidget):
 
 class ConfigForm(QWidget):
     changed = Signal()
+    repository_name = ""
+    repository_id: str | None = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -182,7 +186,13 @@ class ConfigForm(QWidget):
         self.changed.emit()
 
     def as_json_dict(self) -> dict:
+        identity = {}
+        if self.repository_name:
+            identity["repository_name"] = self.repository_name
+        if self.repository_id:
+            identity["repository_id"] = self.repository_id
         return {
+            **identity,
             "servers": [row.as_dict() for row in self.rows],
             "filename": self.filename_input.text().strip(),
             "output": self.output_input.text().strip(),
@@ -206,6 +216,8 @@ class ConfigForm(QWidget):
         raw = json.loads(path.read_text(encoding="utf-8"))
         parse_config(raw, path.parent)
         self.config_path = path
+        self.repository_name = raw.get("repository_name", "") if isinstance(raw.get("repository_name"), str) else ""
+        self.repository_id = raw.get("repository_id") if isinstance(raw.get("repository_id"), str) else None
         with QSignalBlocker(self):
             for row in self.rows[:]:
                 self.remove_server(row)
@@ -227,3 +239,26 @@ class ConfigForm(QWidget):
         self.config_path = path
         self.error_label.setText("")
         self.changed.emit()
+
+    def save_connection(self, profile: ConnectionProfile, path: Path) -> None:
+        raw = self.as_json_dict()
+        raw.update(
+            servers=[{"name": node.name, "host": node.host, "port": node.port} for node in profile.servers],
+            repository_name=profile.name,
+            repository_id=profile.repository_id,
+        )
+        if raw["output"] and self.config_path.parent != path.parent:
+            raw["output"] = str(self.config_path.parent / raw["output"])
+        raw["filename"] = raw["filename"] or "config.dat"
+        raw["output"] = raw["output"] or str(Path("downloads") / raw["filename"])
+        parse_config(raw, path.parent)
+        text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+        with NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(text)
+                stream.close()
+                pending.replace(path)
+            finally:
+                pending.unlink(missing_ok=True)
+        self.load_file(path)

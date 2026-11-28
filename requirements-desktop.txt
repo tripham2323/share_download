@@ -1,2 +1,3 @@
 PySide6>=6.9,<7
 cryptography>=43,<50
+zeroconf>=0.147.2,<1

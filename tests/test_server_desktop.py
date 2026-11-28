@@ -22,6 +22,7 @@ def test_gui_start_and_stop_controls_real_listener(tmp_path):
         window.show()
         window.service_button.click()
         until(lambda: window.node.server is not None and window.service_button.isEnabled())
+        assert window.discovery_status.text() == 'Chỉ dùng trên máy này.'
         address = window.node.server.address
         with socket.create_connection(address, timeout=1) as sock:
             send_frame(sock, {'version': PROTOCOL_VERSION, 'type': 'LIST_FILES'})

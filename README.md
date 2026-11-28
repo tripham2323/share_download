@@ -25,7 +25,7 @@ Không phân phối lại thư mục runtime đã chứa tệp, credential hay l
 
 1. Trên mỗi server, mở app và chọn đúng vai trò S1, S2 hoặc S3. Trong **Hồ sơ địa chỉ LAN**,
    điền IP LAN và cổng của ba máy, xuất hồ sơ công khai và nhập cùng hồ sơ trên các máy khác.
-   Chọn **Áp dụng máy này** trên mỗi server. C1 nhập hồ sơ này trong cấu hình.
+   Chọn **Áp dụng máy này** trên mỗi server.
 2. Nếu cần đồng bộ, trên S1 chọn **Tạo cụm…** với IPv4/DNS ổn định mà S2/S3 truy cập được
    và cổng HTTPS riêng (mặc định `5100`). Xuất lời mời riêng cho từng S2/S3 và nhập đúng máy.
    Lời mời chứa thông tin xác thực; không chia sẻ với C1, không commit và xóa bản chuyển giao
@@ -36,6 +36,10 @@ Không phân phối lại thư mục runtime đã chứa tệp, credential hay l
 4. Chọn **Thêm tệp…** và phạm vi. **Chỉ máy này** không tạo bản sao; **Phát hành cho cả cụm**
    gửi vào S1 và các node còn lại tự kéo. Không ghi đè cùng tên khác hash: đặt tên mới.
    Thử kết nối bằng ứng dụng hoặc `Test-NetConnection <IP> -Port <cổng>`.
+5. C1 mở **Kho tệp → Kết nối kho…**. Tìm kho trong LAN, mở hồ sơ công khai,
+   hoặc nhập `IP:cổng`. Chọn **Kiểm tra kết nối → Dùng kho này** để lưu. Nếu
+   không tự tìm thấy, thử địa chỉ trực tiếp. Muốn tự tìm được server, chọn
+   một IPv4 LAN cụ thể trên server và bật **Cho phép client tìm kho trong LAN**.
 
 Nếu S1 mất kết nối, các bản sao đã xác minh vẫn phục vụ; phát hành mới cần S1.
 Chỉ số `3/3` là ba bản sao đã xác nhận SHA-256, **không** phải ba node hiện online.

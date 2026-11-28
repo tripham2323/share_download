@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -12,14 +13,15 @@ from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtNetwork import QNetworkInterface
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QCheckBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from client import parse_config
+from client import ServerEndpoint
 from cluster_sync import ClusterService, ClusterSettings
 from desktop.theme import STYLESHEET
 from file_store import FileStore
+from lan_discovery import ConnectionProfile, advertise, dump_profile, load_profile
 from runtime_paths import APP_DIR
 from server import FileServer
 
@@ -40,6 +42,15 @@ class Node:
         self.server: FileServer | None = None
         self.cluster: ClusterService | None = None
         self.credentials = directory / 'cluster.private.json'
+        self.advertisement = None
+
+    def repository_id(self) -> str | None:
+        if self.cluster is not None:
+            return sha256(self.cluster.settings.certificate_pem.encode('ascii')).hexdigest()
+        if self.credentials.is_file():
+            settings = ClusterSettings.from_json(self.credentials.read_text(encoding='utf-8'))
+            return sha256(settings.certificate_pem.encode('ascii')).hexdigest()
+        return None
 
     def install(self, settings: ClusterSettings) -> None:
         if settings.node_id != self.name:
@@ -67,13 +78,18 @@ class Node:
 
     def stop(self) -> None:
         try:
-            if self.cluster is not None:
-                cluster, self.cluster = self.cluster, None
-                cluster.close()
+            if self.advertisement is not None:
+                announcement, self.advertisement = self.advertisement, None
+                announcement.close()
         finally:
-            if self.server is not None:
-                server, self.server = self.server, None
-                server.shutdown()
+            try:
+                if self.cluster is not None:
+                    cluster, self.cluster = self.cluster, None
+                    cluster.close()
+            finally:
+                if self.server is not None:
+                    server, self.server = self.server, None
+                    server.shutdown()
 
     def add(self, path: Path, name: str, replicate: bool) -> None:
         if replicate:
@@ -120,6 +136,7 @@ class NodeWindow(QWidget):
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f'node-{name}')
         self._network = directory / 'listener.json'
         settings = json.loads(self._network.read_text(encoding='utf-8')) if self._network.exists() else {}
+        self.repository_name = settings.get('repository_name') or 'Kho ShareDownload'
 
         content = QVBoxLayout(self)
         content.setContentsMargins(24, 20, 24, 20)
@@ -155,6 +172,13 @@ class NodeWindow(QWidget):
         endpoint.addWidget(self.service_button)
         endpoint.addWidget(self.copy_button)
         content.addLayout(endpoint)
+        self.discovery = QCheckBox('Cho phép client tìm kho trong LAN')
+        self.discovery.setChecked(settings.get('discovery', True))
+        self.discovery.setVisible(not demo)
+        self.discovery_status = _label('', 'muted')
+        self.discovery_status.setVisible(not demo)
+        content.addWidget(self.discovery)
+        content.addWidget(self.discovery_status)
 
         self.sync_status = _label('Chưa thiết lập đồng bộ.' if not self.node.credentials.exists()
                                   else 'Đã thiết lập. Bật phục vụ để kết nối cụm.', 'muted')
@@ -255,7 +279,7 @@ class NodeWindow(QWidget):
         self.add_button.setEnabled(free)
         self.service_button.setText('Dừng phục vụ' if running else 'Bật phục vụ')
         self.service_button.setEnabled(free)
-        for widget in (self.host, self.port, self.profile_button):
+        for widget in (self.host, self.port, self.profile_button, self.discovery):
             widget.setEnabled(free and not running and not self.demo)
         self.setup_button.setEnabled(free and not running and not self.node.credentials.exists())
         self.invite_button.setEnabled(free and self.node.credentials.exists())
@@ -266,18 +290,35 @@ class NodeWindow(QWidget):
             self._submit('Dừng phục vụ', self.node.stop, lambda _: self._stopped())
         else:
             host, port = self.host.currentText().strip(), self.port.value()
+            announce = self.discovery.isChecked() and not self.demo
+            name = self.repository_name
             def start():
                 address = self.node.start(host, port)
                 try:
-                    _private_file(self._network, json.dumps({'host': host, 'port': port}))
+                    _private_file(self._network, json.dumps({
+                        'host': host, 'port': port, 'repository_name': name, 'discovery': announce,
+                    }, ensure_ascii=False))
                 except OSError:
                     self.node.stop()
                     raise
-                return address
+                result = 'Chỉ dùng trên máy này.' if address[0].startswith('127.') else 'Có thể kết nối bằng địa chỉ LAN.'
+                if announce and address[0] in _lan_addresses():
+                    try:
+                        profile = ConnectionProfile(name, (ServerEndpoint(self.node.name, *address),),
+                                                    self.node.repository_id())
+                        self.node.advertisement = advertise(profile, interface=address[0])
+                    except (OSError, ValueError, RuntimeError) as error:
+                        result = f'Không quảng bá được kho. Dùng địa chỉ hoặc hồ sơ kết nối. {error}'
+                    else:
+                        result = f'Đang quảng bá kho «{name}» trên LAN.'
+                elif announce and address[0] == '0.0.0.0':
+                    result = 'Chọn một địa chỉ LAN cụ thể để tự tìm kho. Vẫn có thể kết nối theo địa chỉ.'
+                return address, result
             self._submit('Bật phục vụ', start, self._started)
 
-    def _started(self, address):
-        host, port = address
+    def _started(self, result):
+        (host, port), discovery = result
+        self.discovery_status.setText(discovery)
         status = f'Đang phục vụ · {host}:{port}'
         self.notice.setText(status)
         self._record(status)
@@ -302,6 +343,7 @@ class NodeWindow(QWidget):
 
     def _stopped(self):
         self.notice.setText('Đã dừng phục vụ; tệp vẫn được lưu trên máy này.')
+        self.discovery_status.clear()
         self._record(self.notice.text())
         if self.node.credentials.exists():
             self.sync_status.setText('Đồng bộ tạm dừng. Trạng thái hàng bên dưới là lần xác nhận gần nhất.')
@@ -447,6 +489,9 @@ class NodeWindow(QWidget):
         dialog = QDialog(self)
         dialog.setWindowTitle('Hồ sơ địa chỉ LAN')
         form = QFormLayout(dialog)
+        repository_name = QLineEdit(self.repository_name)
+        repository_name.setMaxLength(80)
+        form.addRow('Tên kho', repository_name)
         inputs = {}
         for index, node in enumerate(NODES, 11):
             row = QHBoxLayout()
@@ -466,26 +511,25 @@ class NodeWindow(QWidget):
             if not name:
                 return
             try:
-                config = parse_config(json.loads(Path(name).read_text(encoding='utf-8-sig')), Path(name).parent)
-                if {server.name for server in config.servers} != set(NODES):
-                    raise ValueError('Hồ sơ phải có đúng S1, S2 và S3.')
-                for server in config.servers:
+                profile = load_profile(Path(name).read_text(encoding='utf-8-sig'))
+                if any(server.name not in inputs for server in profile.servers):
+                    raise ValueError('Hồ sơ máy chủ chỉ dùng nhãn S1, S2 và S3.')
+                repository_name.setText(profile.name)
+                for server in profile.servers:
                     host, port = inputs[server.name]
                     host.setText(server.host)
                     port.setValue(server.port)
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(dialog, 'Không mở được hồ sơ', str(exc))
         def save():
-            data = {'servers': [{'name': node, 'host': host.text().strip(), 'port': port.value()}
-                                for node, (host, port) in inputs.items()],
-                    'filename': 'config.dat', 'output': 'downloads/config.dat'}
             try:
-                parse_config(data, APP_DIR)
-                if any(server['host'] == '0.0.0.0' for server in data['servers']):
-                    raise ValueError('Dùng IP LAN thực, không dùng 0.0.0.0 làm địa chỉ kết nối.')
+                nodes = tuple(ServerEndpoint(node, host.text().strip(), port.value())
+                              for node, (host, port) in inputs.items() if host.text().strip())
+                profile = ConnectionProfile(repository_name.text().strip(), nodes, self.node.repository_id())
+                data = dump_profile(profile)
                 name, _ = QFileDialog.getSaveFileName(dialog, 'Lưu hồ sơ công khai', str(APP_DIR / 'share-lan.json'), 'JSON (*.json)')
                 if name:
-                    _private_file(Path(name), json.dumps(data, ensure_ascii=False, indent=2))
+                    _private_file(Path(name), data)
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(dialog, 'Không xuất được hồ sơ', str(exc))
         buttons = QHBoxLayout()
@@ -495,6 +539,7 @@ class NodeWindow(QWidget):
             buttons.addWidget(button)
         form.addRow(buttons)
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.repository_name = repository_name.text().strip() or 'Kho ShareDownload'
             host, port = inputs[self.node.name]
             if host.text().strip():
                 self.host.setCurrentText(host.text().strip())
