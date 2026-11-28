@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from checkpoint import state_path_for
 try:
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QMessageBox
 except ImportError as exc:
     raise SystemExit("Install desktop dependencies: python -m pip install -r requirements-desktop.txt") from exc
@@ -26,14 +24,6 @@ def main() -> int:
                 QMessageBox.warning(window, "Cấu hình không hợp lệ", str(exc))
             break
     window.show()
-    try:
-        config = window.config_form.to_client_config()
-    except ValueError:
-        pass
-    else:
-        part = config.output.with_name(config.output.name + ".part")
-        if part.exists() or state_path_for(part).exists():
-            QTimer.singleShot(0, window._check_servers)
     return app.exec()
 
 

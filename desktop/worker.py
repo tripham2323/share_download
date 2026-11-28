@@ -9,10 +9,18 @@ from checkpoint import CheckpointIdentity, ResumeConflict, load_checkpoint, stat
 from PySide6.QtCore import QObject, Signal, Slot
 
 from client import (
-    ClientConfig, DownloadController, DownloadEvent, DownloadResult, download,
+    ClientConfig, DownloadController, DownloadError, DownloadEvent, DownloadResult, download,
     query_metadata, select_consistent_servers,
 )
 from file_utils import build_chunks
+
+
+def source_status(code: str, fallback: str) -> str:
+    return {
+        "FILE_NOT_FOUND": "Máy đang chạy, chưa có tệp",
+        "SOURCE_UNREACHABLE": "Không kết nối được",
+        "INVALID_METADATA": "Phản hồi không hợp lệ",
+    }.get(code, fallback)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +48,8 @@ class MetadataWorker(QObject):
             try:
                 responses.append(query_metadata(endpoint, self.config))
                 self.status.emit(endpoint.name, "Đã kết nối")
-            except Exception as exc:
-                self.status.emit(endpoint.name, f"Không phản hồi: {exc}")
+            except DownloadError as exc:
+                self.status.emit(endpoint.name, f"{source_status(exc.code, 'Lỗi kiểm tra nguồn')}: {exc}")
         try:
             metadata, selected = select_consistent_servers(responses)
             for endpoint, _ in responses:

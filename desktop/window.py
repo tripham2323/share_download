@@ -21,11 +21,11 @@ from client import (
     DownloadResult, ServerEndpoint,
 )
 from checkpoint import ResumeConflict, state_path_for
-from desktop.client_catalog import CatalogDialog, CatalogWorker
+from desktop.client_catalog import CatalogPage, CatalogWorker
 from desktop.config_form import ConfigForm
 from desktop.summary import SessionSummary
 from desktop.theme import MUTED, NEGATIVE, POSITIVE, STYLESHEET, WARNING
-from desktop.worker import DownloadWorker, MetadataWorker, ResumePreview
+from desktop.worker import DownloadWorker, MetadataWorker, ResumePreview, source_status
 
 
 def label(text: str, object_name: str = "") -> QLabel:
@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
         self._server_count = 0
         self._available_servers: set[str] = set()
         self._failed_servers: set[str] = set()
+        self._catalog_sources: tuple[ServerEndpoint, ...] = ()
+        self._catalog_pending = False
         self._build()
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(200)
@@ -112,7 +114,7 @@ class MainWindow(QMainWindow):
         nav_layout.addStretch()
         self.pages = QStackedWidget()
         self.nav_buttons = []
-        for index, title in enumerate(("Tải tệp", "Cấu hình", "Nhật ký")):
+        for index, title in enumerate(("Kho tệp", "Đang tải", "Kết nối")):
             button = QPushButton(title)
             button.setObjectName("nav")
             button.setCheckable(True)
@@ -125,6 +127,12 @@ class MainWindow(QMainWindow):
         outer.addWidget(masthead)
         outer.addWidget(self.pages, 1)
 
+        self.catalog = CatalogPage(self)
+        self.catalog.file_chosen.connect(self._catalog_selected)
+        self.catalog.refresh_requested.connect(self._open_catalog)
+        self.catalog.connect_requested.connect(lambda: self._show_page(2))
+        self.catalog.reset(False)
+        self.pages.addWidget(self.catalog)
         self.pages.addWidget(self._overview())
         self.config_form = ConfigForm()
         config_page = QWidget()
@@ -155,10 +163,6 @@ class MainWindow(QMainWindow):
         self.full_log.setAccessibleName("Nhật ký kết nối và tải tệp")
         log_layout.addWidget(self.full_log)
         self.pages.addWidget(log_page)
-        self._catalog_dialog = CatalogDialog(self)
-        self._catalog_dialog.file_chosen.connect(self._catalog_selected)
-        self._catalog_dialog.refresh_requested.connect(self._open_catalog)
-        self._catalog_dialog.rejected.connect(self._cancel_catalog)
         self._show_page(0)
 
     def _overview(self) -> QWidget:
@@ -167,11 +171,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(24, 20, 24, 24)
         layout.setSpacing(16)
         heading = QHBoxLayout()
-        heading.addWidget(label("Tải tệp", "pageTitle"))
+        heading.addWidget(label("Đang tải", "pageTitle"))
         heading.addStretch()
-        self.catalog_button = QPushButton("Chọn từ &máy chủ…")
-        self.catalog_button.clicked.connect(self._open_catalog)
-        heading.addWidget(self.catalog_button)
         self.check_button = QPushButton("&Kiểm tra nguồn")
         self.check_button.clicked.connect(self._check_servers)
         heading.addWidget(self.check_button)
@@ -282,7 +283,7 @@ class MainWindow(QMainWindow):
         activity_header.addWidget(label("Hoạt động gần đây", "sectionTitle"))
         activity_header.addStretch()
         view_log = QPushButton("Xem nhật ký")
-        view_log.clicked.connect(lambda: self._show_page(2))
+        view_log.clicked.connect(lambda: self._show_page(3))
         activity_header.addWidget(view_log)
         activity_layout.addLayout(activity_header)
         self.activity_list = QListWidget()
@@ -315,11 +316,33 @@ class MainWindow(QMainWindow):
 
     def _show_page(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
+        active_nav = 1 if index == 3 else index
         for n, button in enumerate(self.nav_buttons):
-            button.setChecked(n == index)
-        self.nav_buttons[index].setFocus()
+            button.setChecked(n == active_nav)
+        self.nav_buttons[active_nav].setFocus()
+        if index == 0 and self._catalog_pending:
+            self._schedule_catalog()
+
+    def _schedule_catalog(self) -> None:
+        if self.isVisible() and self.pages.currentIndex() == 0:
+            QTimer.singleShot(0, self._load_pending_catalog)
+
+    def _load_pending_catalog(self) -> None:
+        if self._catalog_pending and self.pages.currentIndex() == 0:
+            self._open_catalog()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._schedule_catalog()
 
     def _on_config_changed(self):
+        sources = self.config_form.catalog_sources()
+        if sources != self._catalog_sources:
+            self._catalog_sources = sources
+            self._catalog_pending = bool(sources)
+            self._cancel_catalog()
+            self.catalog.reset(bool(sources))
+            self._schedule_catalog()
         if not self._running:
             self._resume_preview = None
             self.resume_banner.hide()
@@ -339,10 +362,6 @@ class MainWindow(QMainWindow):
     def _validate(self) -> None:
         filename = self.config_form.filename_input.text().strip()
         sources = self.config_form.catalog_sources()
-        self.catalog_button.setEnabled(bool(sources) and not self._running)
-        self.catalog_button.setToolTip(
-            "Chọn tệp do máy chủ niêm yết" if sources else "Nhập tên và địa chỉ các máy chủ trong Cấu hình"
-        )
         try:
             config = self.config_form.to_client_config()
         except ValueError:
@@ -369,6 +388,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(config is not None and not self._running
                                      and preview in {"none", "valid"})
         self.check_button.setEnabled(config is not None and not self._running)
+        self.catalog.set_available(bool(sources) and not self._running)
 
     def _populate_servers(self, sources: tuple[ServerEndpoint, ...]) -> None:
         self.server_table.setRowCount(len(sources))
@@ -413,30 +433,39 @@ class MainWindow(QMainWindow):
             style.polish(self.integrity_value)
 
     def _open_catalog(self) -> None:
-        sources = self.config_form.catalog_sources()
+        sources = self._catalog_sources
         if self._running or not sources:
             return
-        dialog = self._catalog_dialog
-        dialog.begin()
+        self._catalog_pending = False
+        self.catalog.begin()
         self._controller = DownloadController()
         worker = CatalogWorker(sources, self.config_form.connect_timeout.value(),
                                self.config_form.read_timeout.value(), self._controller)
 
         def connect(w, thread):
-            w.finished.connect(dialog.show_results)
+            w.finished.connect(self._catalog_finished)
             w.finished.connect(thread.quit)
 
         self._launch(worker, connect)
-        if not dialog.isVisible():
-            dialog.open()
+
+    def _catalog_finished(self, reports) -> None:
+        if self._controller is not None and not self._controller.cancelled.is_set():
+            self.catalog.show_results(reports)
 
     def _cancel_catalog(self) -> None:
         if isinstance(self._worker, CatalogWorker) and self._controller is not None:
             self._controller.cancel()
 
     def _catalog_selected(self, filename: str) -> None:
+        current = self.config_form.output_input.text().strip()
+        initial = Path(current).parent / filename if current else Path("downloads") / filename
+        path, _ = QFileDialog.getSaveFileName(self, "Lưu tệp tải xuống", str(initial))
+        if not path:
+            return
         self.config_form.choose_catalog_file(filename)
-        self.start_button.setFocus()
+        self.config_form.output_input.setText(path)
+        self._show_page(1)
+        self._start_primary()
 
     def _open_config(self):
         path, _ = QFileDialog.getOpenFileName(self, "Mở cấu hình", "", "JSON (*.json)")
@@ -472,8 +501,6 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def _thread_done(self):
-        if isinstance(self._worker, CatalogWorker):
-            self._catalog_dialog.end()
         self._thread = None
         self._worker = None
         self._running = False
@@ -484,6 +511,8 @@ class MainWindow(QMainWindow):
         self._validate()
         if self._close_after_work:
             self.close()
+        elif self._catalog_pending:
+            self._schedule_catalog()
 
     def _check_servers(self):
         if self._running:
@@ -507,7 +536,7 @@ class MainWindow(QMainWindow):
         self._populate_servers(config.servers)
         self._resume_preview = None
         self.status_label.setText("Đang kiểm tra nguồn")
-        self._show_page(0)
+        self._show_page(1)
         worker = MetadataWorker(config)
         def connect(w, thread):
             w.status.connect(self._server_checked)
@@ -644,7 +673,7 @@ class MainWindow(QMainWindow):
             if not confirmed:
                 return
 
-        self._show_page(0)
+        self._show_page(1)
         self._reset_session(config)
         self._controller = DownloadController()
         worker = DownloadWorker(config, self._controller, resume=resume)
@@ -713,8 +742,9 @@ class MainWindow(QMainWindow):
             texts = {"server_connected": "Đang truyền", "server_failed": "Mất kết nối",
                      "server_excluded": "Khác phiên bản tệp",
                      "server_unavailable": "Không phản hồi", "chunk_requeued": "Chuyển chunk sang nguồn khác"}
+            status = source_status(event.error_code, texts[event.kind])
             if row is not None and event.kind != "chunk_requeued":
-                self._set_cell(row, 1, texts[event.kind])
+                self._set_cell(row, 1, status)
             if event.kind == "server_connected":
                 self._available_servers.add(name)
             elif event.kind in {"server_failed", "server_excluded", "server_unavailable"}:
@@ -722,7 +752,7 @@ class MainWindow(QMainWindow):
                 if event.kind == "server_failed":
                     self._failed_servers.add(name)
             self.available_value.setText(f"{len(self._available_servers)} / {self._server_count}")
-            self._log(f"{name}: {texts[event.kind]}" + (f" · {event.message}" if event.message else ""))
+            self._log(f"{name}: {status}" + (f" · {event.message}" if event.message else ""))
 
     def _display_progress(self, ready_bytes: int, ready_chunks: int) -> None:
         ratio = min(ready_bytes / self._file_size, 1) if self._file_size else 1

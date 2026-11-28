@@ -6,7 +6,8 @@ Chương trình tải đồng thời một tệp từ nhiều máy chủ bằng 
 
 **Có bộ portable:** giải nén nguyên thư mục `ShareDownload` và giữ `_internal`. Mở
 `ShareDownload-Demo.exe` để chạy S1/S2/S3 trong ba tab với ba kho riêng. Đợi `config.dat`
-được xác nhận trên cả ba node, rồi mở `ShareDownload-Client.exe` và tải. Không cần cài Python.
+được xác nhận trên cả ba node, rồi mở `ShareDownload-Client.exe`. Trong **Kho tệp**, chọn
+`config.dat`, bấm **Tải tệp…** và chọn nơi lưu. Không cần cài Python.
 `ShareDownload-Server.exe` dùng khi chạy một node trên mỗi máy.
 Tải artifact `ShareDownload-Windows-x64` từ lần chạy thành công của workflow
 [Windows portable](https://github.com/tripham2323/share_download/actions/workflows/windows-portable.yml).

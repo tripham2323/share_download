@@ -5,6 +5,7 @@ import tempfile
 import socket
 import time
 import unittest
+from unittest.mock import patch
 from contextlib import contextmanager
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 from threading import Event, Thread
@@ -111,6 +112,23 @@ class DesktopConfigTests(unittest.TestCase):
         window.config_form.add_server("S1", "127.0.0.1", 5001)
         self.assertTrue(window.start_button.isEnabled())
 
+    def test_catalog_is_default_and_finds_files_without_case_matching(self):
+        from desktop.window import MainWindow
+
+        with catalog_server({None: ([catalog_file("Guide.txt", b"abc"),
+                                     catalog_file("notes.txt", b"x")], None)}) as address:
+            window = MainWindow()
+            self.addCleanup(window.close)
+            window.config_form.add_server("S1", *address)
+            window.show()
+            self.app.processEvents()
+            self.wait_idle(window)
+            page = window.pages.currentWidget()
+            self.assertTrue(page.table.isVisible())
+            page.search.setText("GUIDE")
+            self.assertFalse(page.table.isRowHidden(0))
+            self.assertTrue(page.table.isRowHidden(1))
+
     def test_catalog_paginates_without_blocking_qt_and_selects_by_keyboard(self):
         from desktop.window import MainWindow
 
@@ -128,19 +146,18 @@ class DesktopConfigTests(unittest.TestCase):
             window.show()
 
             QTimer.singleShot(0, ready.set)
-            window.catalog_button.click()
+            self.app.processEvents()
             self.wait_idle(window)
-            dialog = window._catalog_dialog
+            dialog = window.catalog
             self.assertEqual("tong-hop.txt", dialog.table.item(1, 0).text())
             dialog.table.setCurrentCell(0, 0)
             dialog.table.setFocus()
             QTest.keyClick(dialog.table, Qt.Key.Key_Down)
-            QTest.keyClick(dialog.table, Qt.Key.Key_Return)
-
-            self.assertFalse(dialog.isVisible())
-            self.assertEqual("tong-hop.txt", window.config_form.filename_input.text())
-            self.assertEqual("downloads/selected.txt", window.config_form.output_input.text())
-            self.assertTrue(window.start_button.isEnabled())
+            with patch("desktop.window.QFileDialog.getSaveFileName", return_value=("", "")) as picker:
+                QTest.keyClick(dialog.table, Qt.Key.Key_Return)
+                self.assertEqual(Path("downloads/tong-hop.txt"), Path(picker.call_args.args[2]))
+            self.assertEqual("", window.config_form.filename_input.text())
+            self.assertTrue(dialog.isVisible())
 
     def test_catalog_keeps_empty_distinct_from_offline_and_manual_is_available(self):
         from desktop.window import MainWindow
@@ -150,17 +167,16 @@ class DesktopConfigTests(unittest.TestCase):
         window.show()
         with catalog_server({None: ([], None)}) as address:
             window.config_form.add_server("S1", *address)
-            window.catalog_button.click()
+            window.catalog.refresh_button.click()
             self.wait_idle(window)
-            dialog = window._catalog_dialog
+            dialog = window.catalog
             self.assertIn("chưa có tệp", dialog.status.text().lower())
-            dialog.reject()
 
-        window.catalog_button.click()
+        dialog.refresh_button.click()
         self.wait_idle(window)
         self.assertIn("không kết nối", dialog.status.text().lower())
         self.assertFalse(dialog.choose_button.isEnabled())
-        dialog.reject()
+        dialog.connect_button.click()
         window.config_form.filename_input.setText("manual.dat")
         self.assertTrue(window.start_button.isEnabled())
 
@@ -174,9 +190,9 @@ class DesktopConfigTests(unittest.TestCase):
             window.show()
             window.config_form.add_server("S1", *first)
             window.config_form.add_server("S2", *second)
-            window.catalog_button.click()
+            window.catalog.refresh_button.click()
             self.wait_idle(window)
-            dialog = window._catalog_dialog
+            dialog = window.catalog
             dialog.table.setCurrentCell(0, 0)
             self.assertEqual("du-lieu.dat", dialog.table.item(0, 0).text())
             self.assertIn("không khớp", dialog.table.item(0, 3).text().lower())
@@ -184,7 +200,6 @@ class DesktopConfigTests(unittest.TestCase):
             self.assertFalse(dialog.choose_button.isEnabled())
             QTest.keyClick(dialog.table, Qt.Key.Key_Return)
             self.assertEqual("config.dat", window.config_form.filename_input.text())
-            dialog.reject()
 
     def test_catalog_offers_strict_majority_and_shows_divergent_count(self):
         from desktop.window import MainWindow
@@ -198,16 +213,14 @@ class DesktopConfigTests(unittest.TestCase):
             window.show()
             for number, address in enumerate((first, second, third), 1):
                 window.config_form.add_server(f"S{number}", *address)
-            window.catalog_button.click()
+            window.catalog.refresh_button.click()
             self.wait_idle(window)
-            dialog = window._catalog_dialog
+            dialog = window.catalog
             dialog.table.setCurrentCell(0, 0)
             self.assertEqual("4 B", dialog.table.item(0, 1).text())
             self.assertIn("2/3", dialog.table.item(0, 3).text())
             self.assertIn("1 khác", dialog.table.item(0, 3).text())
             self.assertTrue(dialog.choose_button.isEnabled())
-            dialog.choose_button.click()
-            self.assertEqual("du-lieu.dat", window.config_form.to_client_config().filename)
 
 
     def test_checked_server_offers_verified_resume(self):

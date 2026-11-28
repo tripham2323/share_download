@@ -12,8 +12,8 @@ from functools import partial
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHeaderView, QHBoxLayout, QLabel, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from client import (
@@ -108,22 +108,32 @@ class CatalogWorker(QObject):
         self.finished.emit(() if self.control.cancelled.is_set() else result)
 
 
-class CatalogDialog(QDialog):
+class CatalogPage(QWidget):
     file_chosen = Signal(str)
     refresh_requested = Signal()
+    connect_requested = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Danh mục tệp · ShareDownload")
-        self.setModal(True)
-        self.resize(700, 430)
+        self._fresh = False
         self._choices: dict[int, str] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(12)
         title = QLabel("Tệp trên máy chủ")
         title.setObjectName("pageTitle")
-        layout.addWidget(title)
+        heading = QHBoxLayout()
+        heading.addWidget(title)
+        heading.addStretch()
+        self.refresh_button = QPushButton("&Làm mới")
+        self.refresh_button.clicked.connect(self.refresh_requested)
+        heading.addWidget(self.refresh_button)
+        layout.addLayout(heading)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Tìm theo tên tệp")
+        self.search.setAccessibleName("Tìm theo tên tệp")
+        self.search.textChanged.connect(self._filter)
+        layout.addWidget(self.search)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -158,31 +168,33 @@ class CatalogDialog(QDialog):
         layout.addWidget(self.sources)
 
         actions = QHBoxLayout()
-        self.refresh_button = QPushButton("&Làm mới")
-        self.refresh_button.clicked.connect(self.refresh_requested)
-        actions.addWidget(self.refresh_button)
+        self.connect_button = QPushButton("Kết nối kho…")
+        self.connect_button.clicked.connect(self.connect_requested)
+        actions.addWidget(self.connect_button)
         actions.addStretch()
-        close_button = QPushButton("Đóng (Esc)")
-        close_button.clicked.connect(self.reject)
-        actions.addWidget(close_button)
-        self.choose_button = QPushButton("&Chọn tệp")
+        self.choose_button = QPushButton("&Tải tệp…")
         self.choose_button.setObjectName("primary")
         self.choose_button.clicked.connect(self._choose)
         actions.addWidget(self.choose_button)
-        for button in (self.refresh_button, close_button, self.choose_button):
-            button.setAutoDefault(False)
         layout.addLayout(actions)
 
-    def begin(self) -> None:
-        self.status.setText("Đang đọc danh mục từ các máy chủ nguồn…")
-        self.sources.clear()
+    def reset(self, connected: bool) -> None:
+        self._fresh = False
         self._choices.clear()
         self.table.setRowCount(0)
+        self.sources.clear()
+        self.status.setText("Chưa đọc danh mục." if connected else "Chưa kết nối kho tệp.")
+        self.refresh_button.setEnabled(connected)
+        self._update_selection()
+
+    def begin(self) -> None:
+        self._fresh = False
+        self.status.setText("Đang đọc danh mục từ các máy chủ nguồn…")
         self.refresh_button.setEnabled(False)
         self.choose_button.setEnabled(False)
 
-    def end(self) -> None:
-        self.refresh_button.setEnabled(True)
+    def set_available(self, available: bool) -> None:
+        self.refresh_button.setEnabled(available)
         self._update_selection()
 
     @Slot(object)
@@ -200,6 +212,13 @@ class CatalogDialog(QDialog):
             for entry in report.files:
                 groups[entry.filename].append((report.endpoint, entry))
 
+        if len(issues) == len(reports) and self.table.rowCount():
+            self.status.setText("Không làm mới được danh mục. Đang hiển thị dữ liệu cũ.")
+            self.sources.setText(" · ".join(issues))
+            self.sources.setToolTip("\n".join(details))
+            return
+        self._fresh = len(issues) < len(reports)
+        self._choices.clear()
         self.table.setRowCount(len(groups))
         divergent_files = blocked_files = 0
         for row, (name, versions) in enumerate(sorted(groups.items())):
@@ -219,7 +238,7 @@ class CatalogDialog(QDialog):
                     status = f"{len(matching_sources)}/{len(versions)} khớp · {divergent} khác"
                     tone = WARNING
                 else:
-                    status, tone = "Đã niêm yết", None
+                    status, tone = f"{len(matching_sources)} nguồn khớp", None
             detail = "\n".join(f"{source.name} · {entry.file_size:,} B · SHA-256 {entry.file_sha256}"
                                for source, entry in versions)
             for column, text in enumerate((name, size, source_names, status)):
@@ -243,19 +262,33 @@ class CatalogDialog(QDialog):
             summary = "Không kết nối được với máy chủ nào. Bạn vẫn có thể nhập tên tệp thủ công."
         else:
             summary = "Không lấy được danh mục. Bạn vẫn có thể nhập tên tệp thủ công."
+        if issues and len(issues) < len(reports):
+            summary += " Một số máy chủ chưa trả danh mục."
         self.status.setText(summary)
         self.sources.setText(" · ".join(issues))
         self.sources.setToolTip("\n".join(details))
-        if groups and self.isVisible():
-            self.table.setCurrentCell(0, 0)
-            self.table.setFocus()
+        self._filter()
+        if self.table.currentRow() < 0:
+            for row in range(self.table.rowCount()):
+                if not self.table.isRowHidden(row):
+                    self.table.setCurrentCell(row, 0)
+                    break
+
+    def _filter(self) -> None:
+        query = self.search.text().strip().casefold()
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            self.table.setRowHidden(row, bool(item and query not in item.text().casefold()))
         self._update_selection()
 
     def _update_selection(self) -> None:
-        self.choose_button.setEnabled(self.refresh_button.isEnabled() and self.table.currentRow() in self._choices)
+        row = self.table.currentRow()
+        self.choose_button.setEnabled(
+            self._fresh and self.refresh_button.isEnabled() and row in self._choices
+            and not self.table.isRowHidden(row)
+        )
 
     def _choose(self) -> None:
         name = self._choices.get(self.table.currentRow())
         if name is not None and self.choose_button.isEnabled():
-            self.accept()
             self.file_chosen.emit(name)
