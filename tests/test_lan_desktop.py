@@ -18,6 +18,37 @@ class LanConnectionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_settings_counts_a_live_empty_server_and_clears_changed_address(self):
+        with TemporaryDirectory() as directory:
+            listener = FileServer(FileStore(Path(directory)), '127.0.0.1', 0)
+            listener.start()
+            self.addCleanup(listener.shutdown)
+            window = MainWindow()
+            self.addCleanup(window.close)
+            form = window.config_form
+            form.add_server('S1', *listener.address)
+            form.add_server('S2', '', 5002)
+            window.show()
+            window.nav_buttons[2].click()
+            deadline = time.monotonic() + 3
+            while '1/2' not in form.connection_summary.text() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.01)
+            self.assertIn('1/2', form.connection_summary.text())
+            self.assertIn('Trực tuyến', form.rows[0].status.text())
+            self.assertIn('Chưa nhập địa chỉ', form.rows[1].status.text())
+            listener.shutdown()
+            form.check_status_button.click()
+            deadline = time.monotonic() + 3
+            while '0/2' not in form.connection_summary.text() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.01)
+            self.assertIn('0/2', form.connection_summary.text())
+            self.assertIn('Không phản hồi', form.rows[0].status.text())
+            form.rows[0].host.clear()
+            self.assertIn('Chưa nhập địa chỉ', form.rows[0].status.text())
+            self.assertNotIn('0/2', form.connection_summary.text())
+
     def test_manual_connection_probes_before_replacing_existing_sources(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QSpinBox, QDoubleSpinBox, QFileDialog, QVBoxLayout, QWidget,
 )
 
 from client import ClientConfig, ServerEndpoint, parse_config
+from desktop.lan_connection import probe_servers
+from desktop.theme import MUTED, NEGATIVE, POSITIVE
 from lan_discovery import ConnectionProfile
+
+
+STATUS_WIDTH = 156
+PORT_WIDTH = 88
+REMOVE_WIDTH = 72
+CHECK_INTERVAL_MS = 5_000
+_STATUS_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="server-status")
 
 
 class ServerRow(QWidget):
@@ -23,6 +33,8 @@ class ServerRow(QWidget):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.status = QLabel()
+        self.status.setFixedWidth(STATUS_WIDTH)
         self.name = QLineEdit(name)
         self.name.setAccessibleName("Tên máy chủ")
         self.name.setPlaceholderText("Tên, ví dụ S1")
@@ -31,19 +43,37 @@ class ServerRow(QWidget):
         self.host.setPlaceholderText("IP hoặc hostname")
         self.port = QSpinBox()
         self.port.setAccessibleName("Cổng máy chủ")
+        self.port.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.port.setRange(1, 65535)
+        self.port.setFixedWidth(PORT_WIDTH)
         self.port.setValue(port)
         button = QPushButton("Xóa")
         button.setAccessibleName("Xóa máy chủ")
-        button.setMinimumWidth(72)
+        button.setFixedWidth(REMOVE_WIDTH)
         button.clicked.connect(lambda: remove(self))
+        layout.addWidget(self.status)
         layout.addWidget(self.name, 1)
         layout.addWidget(self.host, 3)
-        layout.addWidget(self.port, 1)
+        layout.addWidget(self.port)
         layout.addWidget(button)
         self.name.textChanged.connect(self.changed)
         self.host.textChanged.connect(self.changed)
         self.port.valueChanged.connect(self.changed)
+
+    def address(self) -> tuple[str, int]:
+        return self.host.text().strip(), self.port.value()
+
+    def show_status(self, online: bool | None) -> None:
+        if not self.address()[0]:
+            label, color = "Chưa nhập địa chỉ", MUTED
+        elif online is None:
+            label, color = "Đang kiểm tra", MUTED
+        elif online:
+            label, color = "Trực tuyến", POSITIVE
+        else:
+            label, color = "Không phản hồi", NEGATIVE
+        self.status.setText(f'<span style="color:{color}">●</span>&nbsp; {label}')
+        self.status.setAccessibleName(label)
 
     def as_dict(self) -> dict:
         return {"name": self.name.text(), "host": self.host.text(), "port": self.port.value()}
@@ -58,19 +88,35 @@ class ConfigForm(QWidget):
         super().__init__(parent)
         self.config_path = Path.cwd() / "client_config.json"
         self.rows: list[ServerRow] = []
+        self._addresses: tuple[tuple[str, int], ...] = ()
+        self._results: dict[tuple[str, int], bool] = {}
+        self._status_job = None
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._check_statuses)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(16)
-        subtitle = QLabel("Đặt tên cho các nguồn TCP, chọn tệp và nơi lưu. Có thể nhập tên tệp thủ công.")
-        subtitle.setWordWrap(True)
-        subtitle.setObjectName("muted")
-        root.addWidget(subtitle)
+        summary_bar = QHBoxLayout()
+        self.connection_summary = QLabel(objectName="sectionTitle")
+        self.check_status_button = QPushButton("Kiểm tra &ngay")
+        self.check_status_button.setToolTip("Tự kiểm tra khi trang Kết nối đang mở.")
+        self.check_status_button.clicked.connect(self._check_statuses)
+        summary_bar.addWidget(self.connection_summary, 1)
+        summary_bar.addWidget(self.check_status_button)
+        root.addLayout(summary_bar)
         server_group = QGroupBox("Máy chủ nguồn")
         server_layout = QVBoxLayout(server_group)
         heading = QHBoxLayout()
-        for title, stretch in (("Tên", 1), ("IP hoặc hostname", 3), ("Cổng", 1)):
+        status_heading = QLabel("Trạng thái", objectName="caption")
+        status_heading.setFixedWidth(STATUS_WIDTH)
+        heading.addWidget(status_heading)
+        for title, stretch in (("Tên", 1), ("IP hoặc hostname", 3)):
             heading.addWidget(QLabel(title, objectName="caption"), stretch)
-        heading.addSpacing(72)
+        port_heading = QLabel("Cổng", objectName="caption")
+        port_heading.setFixedWidth(PORT_WIDTH)
+        heading.addWidget(port_heading)
+        heading.addSpacing(REMOVE_WIDTH)
         server_layout.addLayout(heading)
         self.server_rows = QVBoxLayout()
         server_layout.addLayout(self.server_rows)
@@ -79,7 +125,7 @@ class ConfigForm(QWidget):
         server_layout.addWidget(add_button, alignment=Qt.AlignmentFlag.AlignLeft)
         root.addWidget(server_group)
 
-        file_group = QGroupBox("Tệp cần tải")
+        file_group = QGroupBox("Tải tệp thủ công")
         form = QFormLayout(file_group)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         form.setVerticalSpacing(6)
@@ -134,6 +180,63 @@ class ConfigForm(QWidget):
         for widget in (self.chunk_size, self.connect_timeout, self.read_timeout,
                        self.reconnect_attempts):
             widget.valueChanged.connect(self.changed)
+        self.changed.connect(self._addresses_changed)
+        self._render_statuses()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._results.clear()
+        self._render_statuses()
+        self._status_timer.start(0)
+
+    def hideEvent(self, event):
+        self._status_timer.stop()
+        super().hideEvent(event)
+
+    def _addresses_changed(self):
+        addresses = tuple(dict.fromkeys(row.address() for row in self.rows if row.host.text().strip()))
+        if addresses != self._addresses:
+            self._addresses = addresses
+            self._results = {key: self._results[key] for key in addresses if key in self._results}
+            if self.isVisible() and self._status_job is None:
+                self._status_timer.start(350)
+        self._render_statuses()
+
+    def _render_statuses(self):
+        ready = checked = 0
+        for row in self.rows:
+            online = self._results.get(row.address())
+            ready += online is True
+            checked += online is not None
+            row.show_status(online)
+        if checked:
+            text = f"{ready}/{len(self.rows)} máy chủ trực tuyến"
+        elif self._addresses:
+            text = "Đang kiểm tra máy chủ…"
+        else:
+            text = "Chưa có địa chỉ máy chủ"
+        self.connection_summary.setText(text)
+        self.check_status_button.setEnabled(bool(self._addresses) and self._status_job is None)
+
+    def _check_statuses(self):
+        if self._status_job is not None:
+            addresses, future = self._status_job
+            if not future.done():
+                self._status_timer.start(40)
+                return
+            self._status_job = None
+            self._results = {key: online for key, online in zip(addresses, future.result())
+                             if key in self._addresses}
+            self._render_statuses()
+            if addresses == self._addresses:
+                self._status_timer.start(CHECK_INTERVAL_MS)
+                return
+        addresses = self._addresses
+        if addresses:
+            endpoints = tuple(ServerEndpoint("", host, port) for host, port in addresses)
+            self._status_job = (addresses, _STATUS_EXECUTOR.submit(probe_servers, endpoints))
+            self._status_timer.start(40)
+            self._render_statuses()
 
     @staticmethod
     def _seconds(value: float) -> QDoubleSpinBox:

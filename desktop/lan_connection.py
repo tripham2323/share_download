@@ -1,4 +1,5 @@
 """Discover or import a public LAN profile, then verify it before use."""
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import socket
@@ -21,13 +22,15 @@ def _reachable(server: ServerEndpoint) -> bool:
             header, _ = recv_frame(sock, max_payload=0)
         return (header['type'] == 'FILE_LIST' and header.get('status') == 'OK'
                 and isinstance(header.get('files'), list))
-    except (OSError, ProtocolError):
+    except (OSError, ProtocolError, UnicodeError):
         return False
 
 
-def _probe(profile: ConnectionProfile) -> tuple[bool, ...]:
-    with ThreadPoolExecutor(max_workers=min(8, len(profile.servers))) as executor:
-        return tuple(executor.map(_reachable, profile.servers))
+def probe_servers(servers: Sequence[ServerEndpoint]) -> tuple[bool, ...]:
+    if not servers:
+        return ()
+    with ThreadPoolExecutor(max_workers=min(8, len(servers))) as executor:
+        return tuple(executor.map(_reachable, servers))
 
 
 class LanConnectionDialog(QDialog):
@@ -152,7 +155,7 @@ class LanConnectionDialog(QDialog):
         if profile is None or self._future is not None:
             return
         self._confirmed = None
-        self._run(lambda: _probe(profile), self._show_probe, 'Đang kiểm tra giao thức tải…')
+        self._run(lambda: probe_servers(profile.servers), self._show_probe, 'Đang kiểm tra giao thức tải…')
 
     def _show_probe(self, states):
         profile = self.profile
