@@ -6,6 +6,11 @@ Demo mot may:
 1. Mo ShareDownload-Demo.exe. Ba tab S1/S2/S3 co kho tach rieng.
 2. Cho dong config.dat co xac nhan tu ca ba may.
 3. Mo ShareDownload-Client.exe > Kho tep > config.dat > Tai tep.
+ 
+Phong lab mang:
+Mo Dang tai > Phong lab mang. Thu ngat S3, lam cham S2, mo phong mat
+phan hoi TCP hoac so thoi gian tai tu 1 va 3 nguon. Lab chay rieng
+tren may nay, khong dung kho LAN va khong de lai tep ket qua.
 
 Ba may LAN:
 1. Mo ShareDownload-Server.exe tren moi may va chon S1, S2 hoac S3.
@@ -23,7 +28,10 @@ Ba may LAN:
 Goi co phien ban:
 1. Tren server: Tao goi > chon tep, ten, phien ban va pham vi > Cong bo.
 2. Tren client: Kho tep > Goi phat hanh > chon ban > Tai ca goi hoac
-   Tai tep da chon. Chon lai cung ban va thu muc de tai tiep.
+   Tai tep da chon. Xem hang doi, tiep tuc va lich su o Phien tai.
+- De cap nhat goi, chon dung lai tep tu thu muc cua ban truoc.
+- Chia se QR luu anh hoac sao chep lien ket. Ben nhan dan lien ket vao Mo lien ket.
+- transfer-queue.sqlite3 chua duong dan cuc bo; khong phat tan lai tep nay.
 
 server-data chua du lieu va thong tin rieng. Khong phat tan lai
 thu muc da chay server-data, loi moi rieng, hoac tep da tai.

@@ -115,7 +115,7 @@ class CatalogPage(QWidget):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self._fresh = False
+        self._fresh = self._choose_while_busy = False
         self._choices: dict[int, str] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -179,7 +179,7 @@ class CatalogPage(QWidget):
         layout.addLayout(actions)
 
     def reset(self, connected: bool) -> None:
-        self._fresh = False
+        self._fresh = self._choose_while_busy = False
         self._choices.clear()
         self.table.setRowCount(0)
         self.sources.clear()
@@ -193,7 +193,9 @@ class CatalogPage(QWidget):
         self.refresh_button.setEnabled(False)
         self.choose_button.setEnabled(False)
 
-    def set_available(self, available: bool) -> None:
+    def set_available(self, available: bool, *, choose_while_busy: bool = False) -> None:
+        self._choose_while_busy = choose_while_busy
+        self.choose_button.setText("Thêm vào &hàng đợi…" if choose_while_busy else "&Tải tệp…")
         self.refresh_button.setEnabled(available)
         self._update_selection()
 
@@ -284,7 +286,7 @@ class CatalogPage(QWidget):
     def _update_selection(self) -> None:
         row = self.table.currentRow()
         self.choose_button.setEnabled(
-            self._fresh and self.refresh_button.isEnabled() and row in self._choices
+            self._fresh and (self.refresh_button.isEnabled() or self._choose_while_busy) and row in self._choices
             and not self.table.isRowHidden(row)
         )
 

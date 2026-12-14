@@ -17,7 +17,9 @@ from typing import Any, Callable
 from checkpoint import CheckpointIdentity, CheckpointStore, load_checkpoint, state_path_for
 
 from file_utils import (
+    OutputBusyError,
     build_chunks,
+    lock_download_output,
     prepare_part_file,
     publish_part_file,
     sha256_file,
@@ -70,10 +72,13 @@ class DownloadController:
     def check(self) -> None:
         if self.cancelled.is_set():
             raise DownloadCancelled("download cancelled")
-    def publish(self, part_path: Path, output: Path) -> None:
+    def publish(self, part_path: Path, output: Path, *, overwrite: bool = False) -> None:
         with self._lock:
             self.check()
-            publish_part_file(part_path, output)
+            try:
+                publish_part_file(part_path, output, overwrite=overwrite)
+            except FileExistsError as exc:
+                raise DownloadError(f"destination already exists: {output}", code="OUTPUT_EXISTS") from exc
 
 
 
@@ -125,6 +130,9 @@ class DownloadEvent:
     chunk_id: int | None = None
     message: str = ""
     error_code: str = ""
+    verified_chunk_ids: tuple[int, ...] = ()
+    source_names: tuple[str, ...] = ()
+    file_sha256: str = ""
 
 
 @dataclass(slots=True)
@@ -292,6 +300,31 @@ def download(
     resume: bool = False,
     save_checkpoint: bool = False,
     expected: FileMetadata | None = None,
+    overwrite: bool = False,
+    partial_dir: Path | None = None,
+) -> DownloadResult:
+    control = controller or DownloadController()
+    control.check()
+    try:
+        with lock_download_output(config.output):
+            if not overwrite and (config.output.exists() or config.output.is_symlink()):
+                raise DownloadError(f"destination already exists: {config.output}", code="OUTPUT_EXISTS")
+            return _download_locked(config, progress_callback, event_callback, control,
+                                    resume, save_checkpoint, expected, overwrite, partial_dir)
+    except OutputBusyError as exc:
+        raise DownloadError(f"another download is using: {config.output}", code="OUTPUT_BUSY") from exc
+ 
+ 
+def _download_locked(
+    config: ClientConfig,
+    progress_callback: Callable[[int, int], None] | None,
+    event_callback: Callable[[DownloadEvent], None] | None,
+    control: DownloadController,
+    resume: bool,
+    save_checkpoint: bool,
+    expected: FileMetadata | None,
+    overwrite: bool,
+    partial_dir: Path | None,
 ) -> DownloadResult:
     event_lock = threading.Lock()
 
@@ -299,9 +332,6 @@ def download(
         if event_callback is not None:
             with event_lock:
                 event_callback(event)
-    control = controller or DownloadController()
-    control.check()
-
     metadata_results = _query_all_metadata(config, emit, control)
     control.check()
     if expected is None:
@@ -312,23 +342,28 @@ def download(
             raise DownloadError("Không có nguồn khớp với phiên bản đã chọn.", code="METADATA_CONFLICT")
         metadata = expected
     chunks = build_chunks(metadata.file_size, config.chunk_size)
-    part_path = config.output.with_name(config.output.name + ".part")
+    workspace = config.output if partial_dir is None else partial_dir / config.output.name
+    part_path = workspace.with_name(workspace.name + ".part")
     identity = CheckpointIdentity(metadata.filename, metadata.file_size,
                                   metadata.file_sha256, config.chunk_size)
     if resume:
         verified = load_checkpoint(part_path, identity, chunks)
         if not part_path.exists():
-            prepare_part_file(config.output, metadata.file_size)
+            prepare_part_file(workspace, metadata.file_size)
     else:
         state_path_for(part_path).unlink(missing_ok=True)
-        prepare_part_file(config.output, metadata.file_size)
+        prepare_part_file(workspace, metadata.file_size)
         verified = {}
     scheduler = ChunkScheduler(chunks, completed_ids=frozenset(verified))
     checkpoint = CheckpointStore(part_path, identity, verified) if resume or save_checkpoint else None
-    emit(DownloadEvent("metadata", completed_chunks=len(verified), total_chunks=len(chunks),
-                       file_size=metadata.file_size,
-                       verified_bytes=sum(chunks[chunk_id].length for chunk_id in verified),
-                       message=f"{metadata.file_size} bytes; SHA-256 {metadata.file_sha256}"))
+    if event_callback is not None:
+        emit(DownloadEvent("metadata", completed_chunks=len(verified), total_chunks=len(chunks),
+                           file_size=metadata.file_size,
+                           verified_bytes=sum(chunks[chunk_id].length for chunk_id in verified),
+                           message=f"{metadata.file_size} bytes; SHA-256 {metadata.file_sha256}",
+                           verified_chunk_ids=tuple(verified),
+                           source_names=tuple(endpoint.name for endpoint in config.servers),
+                           file_sha256=metadata.file_sha256))
     responded = {endpoint for endpoint, _ in metadata_results}
     for endpoint in config.servers:
         if endpoint in responded and endpoint not in endpoints:
@@ -387,7 +422,7 @@ def download(
             "downloaded file SHA-256 does not match server metadata",
             code="HASH_MISMATCH",
         )
-    control.publish(part_path, config.output)
+    control.publish(part_path, config.output, overwrite=overwrite)
     if checkpoint is not None:
         checkpoint.state_path.unlink(missing_ok=True)
     emit(DownloadEvent("completed", completed_chunks=scheduler.completed_count(),
@@ -505,17 +540,17 @@ def _download_worker(
                             scheduler.retry(chunk)
                             break
                     except (OSError, ConnectionError, socket.timeout) as exc:
-                        scheduler.retry(chunk)
                         emit(DownloadEvent("chunk_requeued", server=endpoint.name,
                                            chunk_id=chunk.chunk_id,
                                            message=str(exc)))
+                        scheduler.retry(chunk)
                         failures += 1
                         break
                     except (ProtocolError, _ServerDataError) as exc:
-                        scheduler.retry(chunk)
                         emit(DownloadEvent("chunk_requeued", server=endpoint.name,
                                            chunk_id=chunk.chunk_id,
                                            message=str(exc)))
+                        scheduler.retry(chunk)
                         emit(DownloadEvent("server_failed", server=endpoint.name,
                                            message=str(exc)))
                         return
@@ -652,6 +687,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", required=True, type=Path, help="Path to JSON configuration file")
     parser.add_argument("--visual", action="store_true", help="Enable terminal live visual dashboard")
     parser.add_argument("--resume", action="store_true", help="Resume partial download from checkpoint")
+    parser.add_argument("--overwrite", action="store_true", help="Replace an existing destination after SHA-256 verification")
     return parser
 
 
@@ -715,6 +751,7 @@ def main() -> int:
             controller=controller,
             resume=args.resume,
             save_checkpoint=args.resume,
+            overwrite=args.overwrite,
         )
 
         if dashboard:

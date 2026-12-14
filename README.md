@@ -8,6 +8,8 @@ Chương trình tải đồng thời một tệp từ nhiều máy chủ bằng 
 `ShareDownload-Demo.exe` để chạy S1/S2/S3 trong ba tab với ba kho riêng. Đợi `config.dat`
 được xác nhận trên cả ba node, rồi mở `ShareDownload-Client.exe`. Trong **Kho tệp**, chọn
 `config.dat`, bấm **Tải tệp…** và chọn nơi lưu. Không cần cài Python.
+Trong **Đang tải → Phòng lab mạng…**, có thể thử chuyển nguồn khi S3 ngắt, làm chậm S2,
+mô phỏng mất phản hồi TCP hoặc so thời gian tải từ một nguồn và ba nguồn.
 `ShareDownload-Server.exe` dùng khi chạy một node trên mỗi máy.
 Tải artifact `ShareDownload-Windows-x64` từ lần chạy thành công của workflow
 [Windows portable](https://github.com/tripham2323/share_download/actions/workflows/windows-portable.yml).
@@ -54,8 +56,25 @@ máy hiện tại. Gói đã công bố không bị ghi đè. Bảng **Gói phá
 số máy xác nhận bản sao, không phải số máy đang online.
 
 Trên client, mở **Kho tệp → Gói phát hành**, chọn phiên bản, rồi **Tải cả gói**
-hoặc **Tải tệp đã chọn**. Khi gián đoạn, chọn lại cùng phiên bản và cùng thư
-mục: app giữ các tệp đã xác minh và tiếp tục tệp còn dở theo checkpoint.
+hoặc **Tải tệp đã chọn**. Chọn **Chỉ thêm vào hàng đợi** để lưu tác vụ mà chưa chạy.
+Để cập nhật từ bản đã tải, bật **Dùng lại tệp từ thư mục của bản trước** rồi chọn
+thư mục chứa các tệp cũ. Ứng dụng báo số tệp có thể dùng lại và dung lượng cần tải;
+chỉ dùng lại tệp khớp SHA-256 và không chỉnh sửa bản cũ.
+ 
+Chọn **Chia sẻ QR…** để sao chép liên kết hoặc lưu ảnh QR. Người nhận dán nội dung
+quét được vào **Kho tệp → Gói phát hành → Mở liên kết…**, kiểm tra địa chỉ rồi xác nhận
+kết nối. Liên kết ghim đúng phiên bản và SHA-256 manifest, chỉ dùng khi người nhận
+truy cập được các địa chỉ LAN đó. Liên kết không chứa thông tin xác thực của cụm.
+ 
+### Hàng đợi và lịch sử tải
+ 
+Mở **Phiên tải** để chạy hàng đợi, dừng tác vụ hiện tại hoặc tiếp tục / thử lại.
+Một tác vụ chạy tại một thời điểm; các nguồn trong tác vụ vẫn truyền song song.
+**Đang tải → Thêm vào hàng đợi** lưu tệp lẻ để chạy sau. Khi mở lại ứng dụng,
+tác vụ từng chạy được đánh dấu **Đã dừng**; tiếp tục từ các chunk đã xác minh,
+không tự khởi chạy. Tab **Lịch sử** giữ đường dẫn, lỗi và SHA-256 (tệp lẻ hoặc
+manifest gói). Cơ sở dữ liệu `transfer-queue.sqlite3` nằm cạnh ứng dụng và chứa
+đường dẫn cục bộ; không chia sẻ cùng bộ portable.
 
 ## Tính năng
 
@@ -63,6 +82,9 @@ mục: app giữ các tệp đã xác minh và tiếp tục tệp còn dở theo
 - Tự thích nghi với băng thông khác nhau: server nhanh hoàn thành nhiều chunk hơn.
 - TCP xử lý mất gói, sắp xếp lại dữ liệu và truyền lại.
 - SHA-256 cho từng chunk và toàn bộ tệp.
+- Bản đồ tải desktop theo vị trí chunk: nguồn đang tải/đã tải, chunk đưa lại vào hàng đợi và chunk xác minh từ checkpoint.
+- Phòng lab desktop chạy trên loopback với tệp mẫu 4 MiB; không dùng cấu hình, dữ liệu hay máy chủ LAN của bạn.
+- Một phiên tải cho mỗi đường dẫn đích. Mặc định giữ nguyên tệp đã có; xác nhận ghi đè trên desktop hoặc thêm `--overwrite` khi chạy CLI.
 - Tiếp tục tải bằng các server còn lại khi một server ngắt kết nối.
 - Phát hiện server chứa phiên bản file khác.
 - Chạy được trên localhost, VMware và nhiều máy thật.

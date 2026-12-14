@@ -87,14 +87,15 @@ class ClientConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = load_config(self.write_config(directory))
             self.assertEqual(2, len(config.servers))
-            self.assertEqual(Path(directory, "downloads", "config.dat"), config.output)
+            self.assertEqual(Path(directory).resolve() / "downloads" / "config.dat", config.output)
             self.assertEqual(262144, config.chunk_size)
 
     def test_parses_in_memory_form_like_saved_config(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_config(directory)
             raw = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(load_config(path), parse_config(raw, path.parent))
+            # ConfigForm resolves the config path; Windows TEMP may use an 8.3 alias.
+            self.assertEqual(load_config(path), parse_config(raw, path.resolve().parent))
 
     def test_rejects_duplicate_server_names(self):
         with tempfile.TemporaryDirectory() as directory:

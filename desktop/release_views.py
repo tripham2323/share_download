@@ -68,6 +68,7 @@ class ReleaseTask(QObject):
 class ReleasePanel(QWidget):
     reload = Signal()
     open_release = Signal(object)
+    open_link = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -79,6 +80,9 @@ class ReleasePanel(QWidget):
         title = _label('Gói phát hành')
         title.setObjectName('sectionTitle')
         heading.addWidget(title, 1)
+        self.link_button = QPushButton('Mở liên kết…')
+        self.link_button.clicked.connect(self.open_link)
+        heading.addWidget(self.link_button)
         self.refresh = QPushButton('Làm mới')
         self.refresh.clicked.connect(self.reload)
         heading.addWidget(self.refresh)
@@ -137,10 +141,12 @@ class ReleasePanel(QWidget):
 
 
 class ReleaseDetail(QDialog):
-    def __init__(self, parent, manifest, source_count):
+    def __init__(self, parent, manifest, source_count, *, share=None):
         super().__init__(parent)
         self.manifest = manifest
         self.selected = ()
+        self.queue_only = False
+        self.reuse_requested = False
         self.setWindowTitle(f'{manifest.package_name} · {manifest.version}')
         self.resize(650, 470)
         body = QVBoxLayout(self)
@@ -160,10 +166,18 @@ class ReleaseDetail(QDialog):
         self.table.setAccessibleName('Chọn tệp trong phiên bản')
         _fill(self.table, [(item.name, f'{item.size:,} B') for item in manifest.files])
         body.addWidget(self.table, 1)
+        self.reuse = QCheckBox('Dùng lại tệp từ thư mục của bản trước')
+        self.defer = QCheckBox('Chỉ thêm vào hàng đợi')
+        body.addWidget(self.reuse)
+        body.addWidget(self.defer)
         buttons = QHBoxLayout()
         dismiss = QPushButton('Đóng')
         dismiss.clicked.connect(self.reject)
         buttons.addWidget(dismiss)
+        if share is not None:
+            share_button = QPushButton('Chia sẻ QR…')
+            share_button.clicked.connect(share)
+            buttons.addWidget(share_button)
         buttons.addStretch()
         selected = QPushButton('Tải tệp đã chọn…')
         selected.setEnabled(False)
@@ -180,6 +194,8 @@ class ReleaseDetail(QDialog):
         rows = {index.row() for index in self.table.selectionModel().selectedRows()}
         self.selected = self.manifest.files if all_files else tuple(self.manifest.files[n] for n in sorted(rows))
         if self.selected:
+            self.reuse_requested = self.reuse.isChecked()
+            self.queue_only = self.defer.isChecked()
             self.accept()
 
 

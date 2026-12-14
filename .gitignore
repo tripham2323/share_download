@@ -16,3 +16,4 @@ data/*.dat
 /build/
 /dist/
 /server-data/
+/transfer-queue.sqlite3*
