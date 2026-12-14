@@ -20,7 +20,7 @@ def main() -> int:
     queue_path = APP_DIR / "transfer-queue.sqlite3"
     lock = QLockFile(str(queue_path) + ".lock")
     lock.setStaleLockTime(0)
-    if not lock.tryLock():
+    if not lock.tryLock(0):
         QMessageBox.warning(None, "Không mở được hàng đợi",
                             "Đóng cửa sổ ShareDownload khác hoặc chọn thư mục ứng dụng có quyền ghi.")
         return 1
