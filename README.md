@@ -8,6 +8,8 @@ Chương trình tải đồng thời một tệp từ nhiều máy chủ bằng 
 `ShareDownload-Demo.exe` để chạy S1/S2/S3 trong ba tab với ba kho riêng. Đợi `config.dat`
 được xác nhận trên cả ba node, rồi mở `ShareDownload-Client.exe`. Trong **Kho tệp**, chọn
 `config.dat`, bấm **Tải tệp…** và chọn nơi lưu. Không cần cài Python.
+Trong **Đang tải → Phòng lab mạng…**, có thể thử chuyển nguồn khi S3 ngắt, làm chậm S2,
+mô phỏng mất phản hồi TCP hoặc so thời gian tải từ một nguồn và ba nguồn.
 `ShareDownload-Server.exe` dùng khi chạy một node trên mỗi máy.
 Tải artifact `ShareDownload-Windows-x64` từ lần chạy thành công của workflow
 [Windows portable](https://github.com/tripham2323/share_download/actions/workflows/windows-portable.yml).
@@ -63,6 +65,9 @@ mục: app giữ các tệp đã xác minh và tiếp tục tệp còn dở theo
 - Tự thích nghi với băng thông khác nhau: server nhanh hoàn thành nhiều chunk hơn.
 - TCP xử lý mất gói, sắp xếp lại dữ liệu và truyền lại.
 - SHA-256 cho từng chunk và toàn bộ tệp.
+- Bản đồ tải desktop theo vị trí chunk: nguồn đang tải/đã tải, chunk đưa lại vào hàng đợi và chunk xác minh từ checkpoint.
+- Phòng lab desktop chạy trên loopback với tệp mẫu 4 MiB; không dùng cấu hình, dữ liệu hay máy chủ LAN của bạn.
+- Một phiên tải cho mỗi đường dẫn đích. Mặc định giữ nguyên tệp đã có; xác nhận ghi đè trên desktop hoặc thêm `--overwrite` khi chạy CLI.
 - Tiếp tục tải bằng các server còn lại khi một server ngắt kết nối.
 - Phát hiện server chứa phiên bản file khác.
 - Chạy được trên localhost, VMware và nhiều máy thật.

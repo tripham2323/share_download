@@ -12,6 +12,7 @@ from client import (
     ClientConfig, DownloadController, DownloadError, DownloadEvent, DownloadResult, download,
     query_metadata, select_consistent_servers,
 )
+from desktop.chunk_map import ChunkTrace
 from file_utils import build_chunks
 
 
@@ -96,8 +97,12 @@ class TransferProgress:
         self._latest: DownloadEvent | None = None
         self._bytes: dict[str, int] = defaultdict(int)
         self._chunks: dict[str, int] = defaultdict(int)
+        self.trace = ChunkTrace()
 
     def event(self, event: DownloadEvent) -> None:
+        self.trace.event(event)
+        if event.kind == "chunk_start":
+            return
         if event.kind == "chunk":
             with self._lock:
                 self._latest = event
@@ -113,6 +118,7 @@ class TransferProgress:
             return latest, dict(self._bytes), dict(self._chunks)
 
     def reset(self) -> None:
+        self.trace.reset()
         with self._lock:
             self._latest = None
             self._bytes.clear()
@@ -125,11 +131,12 @@ class DownloadWorker(QObject):
     failed = Signal(object)
 
     def __init__(self, config: ClientConfig, controller: DownloadController,
-                 resume: bool = False):
+                 resume: bool = False, *, overwrite: bool = False):
         super().__init__()
         self.config = config
         self.controller = controller
         self.resume = resume
+        self.overwrite = overwrite
         self.progress = TransferProgress(self.status.emit)
 
     def snapshot(self):
@@ -140,6 +147,6 @@ class DownloadWorker(QObject):
         try:
             self.finished.emit(download(self.config, event_callback=self.progress.event,
                                         controller=self.controller, resume=self.resume,
-                                        save_checkpoint=True))
+                                        save_checkpoint=True, overwrite=self.overwrite))
         except Exception as exc:
             self.failed.emit(exc)

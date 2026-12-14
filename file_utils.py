@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -47,5 +49,37 @@ def prepare_part_file(output: str | Path, size: int) -> Path:
     return part_path
 
 
-def publish_part_file(part_path: str | Path, output: str | Path) -> None:
-    os.replace(Path(part_path), Path(output))
+class OutputBusyError(OSError):
+    """Another process owns the download's temporary files."""
+ 
+ 
+@contextmanager
+def lock_download_output(output: Path):
+    # Keep the lock file: unlinking it could let another process lock a different inode.
+    directory = output.parent / ".sharedownload-locks"
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / output.name).open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            raise OutputBusyError(str(output)) from exc
+        yield
+        # Closing the handle releases the lock, including on cancellation and exceptions.
+ 
+ 
+def publish_part_file(part_path: str | Path, output: str | Path, *, overwrite: bool = False) -> None:
+    if overwrite:
+        os.replace(part_path, output)
+    elif os.name == "nt":
+        os.rename(part_path, output)
+    else:
+        os.link(part_path, output)
+        os.unlink(part_path)

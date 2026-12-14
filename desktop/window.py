@@ -21,9 +21,11 @@ from client import (
     DownloadResult, ServerEndpoint,
 )
 from checkpoint import ResumeConflict, state_path_for
+from desktop.chunk_map import ChunkMap
 from desktop.client_catalog import CatalogPage, CatalogWorker
 from desktop.config_form import ConfigForm
 from desktop.lan_connection import LanConnectionDialog
+from desktop.lab_dialog import LabDialog
 from desktop.release_client import download_release_files, fetch_manifest, list_releases
 from desktop.release_views import ReleaseDetail, ReleasePanel, ReleaseTask
 from desktop.summary import SessionSummary
@@ -62,6 +64,8 @@ def error_advice(error: Exception) -> str:
         "ALL_SERVERS_FAILED": "Tất cả server đã ngắt kết nối. Kiểm tra mạng rồi tiếp tục từ checkpoint.",
         "HASH_MISMATCH": "SHA-256 toàn tệp không khớp. Kiểm tra tệp nguồn trên server trước khi tải lại.",
         "DISK_FULL": "Ổ đĩa không đủ chỗ. Giải phóng dung lượng rồi tiếp tục.",
+        "OUTPUT_BUSY": "Một phiên khác đang tải vào đường dẫn này. Chọn nơi lưu khác hoặc chờ phiên đó kết thúc.",
+        "OUTPUT_EXISTS": "Tệp đích đã tồn tại. Chọn nơi lưu khác hoặc xác nhận ghi đè khi thử lại.",
     }.get(code, "Xem nhật ký và kiểm tra kết nối, quyền ghi thư mục đích trước khi thử lại.")
 
 
@@ -193,6 +197,9 @@ class MainWindow(QMainWindow):
         heading = QHBoxLayout()
         heading.addWidget(label("Đang tải", "pageTitle"))
         heading.addStretch()
+        self.lab_button = QPushButton("Phòng lab mạng…")
+        self.lab_button.clicked.connect(self._open_lab)
+        heading.addWidget(self.lab_button)
         self.check_button = QPushButton("&Kiểm tra nguồn")
         self.check_button.clicked.connect(self._check_servers)
         heading.addWidget(self.check_button)
@@ -262,6 +269,8 @@ class MainWindow(QMainWindow):
         rates.addStretch()
         transfer_layout.addLayout(rates)
         layout.addWidget(transfer)
+        self.chunk_map = ChunkMap()
+        layout.addWidget(self.chunk_map)
 
         self._evidence = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self._evidence.setSpacing(16)
@@ -323,6 +332,12 @@ class MainWindow(QMainWindow):
         scroll.setWidget(page)
         return scroll
 
+    def _open_lab(self):
+        if not self._running:
+            dialog = LabDialog(self)
+            dialog.exec()
+            dialog.deleteLater()
+ 
     def _start_primary(self) -> None:
         self._start_download(resume=self._resume_preview is not None
                              and self._resume_preview.status == "valid")
@@ -378,6 +393,7 @@ class MainWindow(QMainWindow):
             self._resume_preview = None
             self.resume_banner.hide()
             self._server_rows.clear()
+            self.chunk_map.attach(None)
             self.state = "idle"
             self.status_label.setText("Chưa bắt đầu tải")
             self.progress.setValue(0)
@@ -416,6 +432,7 @@ class MainWindow(QMainWindow):
                 self.progress_text.setText(text)
         preview = self._resume_preview.status if self._resume_preview else "none"
         self.start_button.setText("Tiếp tục tải" if preview == "valid" else "Bắt đầu tải")
+        self.lab_button.setEnabled(not self._running)
         self.start_button.setEnabled(config is not None and not self._running
                                      and preview in {"none", "valid"})
         self.check_button.setEnabled(config is not None and not self._running)
@@ -593,7 +610,8 @@ class MainWindow(QMainWindow):
         self.path_label.setToolTip(str(target))
         worker = ReleaseTask(lambda task: download_release_files(
             config, manifest, files, root, control, on_item=task.begin_item, on_event=task.tracker.event))
-
+        self.chunk_map.attach(worker.tracker.trace)
+ 
         def connect(w, thread):
             w.item.connect(self._release_item)
             w.progress.connect(self._download_event)
@@ -836,7 +854,8 @@ class MainWindow(QMainWindow):
             if not resume and not confirmed_reset:
                 self.resume_banner.show()
                 return
-        if config.output.exists():
+        overwrite = config.output.exists() or config.output.is_symlink()
+        if overwrite:
             confirmed = self._confirm_box(
                 "Tệp đã tồn tại",
                 "Ghi đè tệp đã tồn tại?",
@@ -851,7 +870,8 @@ class MainWindow(QMainWindow):
         self._show_page(1)
         self._reset_session(config)
         self._controller = DownloadController()
-        worker = DownloadWorker(config, self._controller, resume=resume)
+        worker = DownloadWorker(config, self._controller, resume=resume, overwrite=overwrite)
+        self.chunk_map.attach(worker.progress.trace)
         def connect(w, thread):
             w.status.connect(self._download_event)
             w.finished.connect(self._download_finished)
@@ -952,6 +972,7 @@ class MainWindow(QMainWindow):
             self._set_cell(row, 5, "—")
 
     def _poll_progress(self, *, force_rate: bool = False):
+        self.chunk_map.refresh()
         worker = self._worker
         if self.state != "downloading" or not (isinstance(worker, DownloadWorker)
                 or (isinstance(worker, ReleaseTask) and self._downloading_release)):

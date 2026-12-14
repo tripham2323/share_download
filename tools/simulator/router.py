@@ -7,11 +7,10 @@ Module Router: Mô phỏng Router R đứng giữa Client C1 và các Server S1,
 3. Đóng vai trò làm Network Proxy điều phối lưu lượng.
 """
 
+import random
 import socket
 import threading
-import time
-import random
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 from .rate_limiter import TokenBucketLimiter
 
@@ -34,74 +33,100 @@ class RouterChannel(threading.Thread):
         self.target_port = target_port
         self.limiter = TokenBucketLimiter(bandwidth_bps)
         self.loss_rate = packet_loss_rate
-        self.is_running = False
-        self._server_sock: Optional[socket.socket] = None
-
+        self._stopped = threading.Event()
+        self._lock = threading.Lock()
+        self._connections: set[socket.socket] = set()
+        self._listener: socket.socket | None = None
+ 
+    def start(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", self.listen_port))
+            listener.listen(20)
+            listener.settimeout(0.1)
+        except OSError:
+            listener.close()
+            raise
+        self.listen_port = listener.getsockname()[1]
+        self._listener = listener
+        super().start()
+ 
     def run(self):
-        self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._server_sock.bind(("0.0.0.0", self.listen_port))
-        self._server_sock.listen(20)
-        self.is_running = True
-
-        while self.is_running:
+        listener = self._listener
+        while not self._stopped.is_set():
             try:
-                client_conn, _ = self._server_sock.accept()
-                threading.Thread(
-                    target=self._handle_proxy,
-                    args=(client_conn,),
-                    daemon=True
-                ).start()
+                client, _ = listener.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 break
-
-    def _handle_proxy(self, client_sock: socket.socket):
-        """Kết nối tới server mục tiêu và chuyển tiếp 2 chiều."""
-        try:
-            target_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            target_sock.connect((self.target_host, self.target_port))
-        except Exception:
-            client_sock.close()
-            return
-
-        def forward(src: socket.socket, dst: socket.socket, is_server_to_client: bool):
+            with self._lock:
+                if self._stopped.is_set():
+                    client.close()
+                    break
+                self._connections.add(client)
+            threading.Thread(target=self._handle_proxy, args=(client,), daemon=True).start()
+ 
+    @staticmethod
+    def _close(*connections):
+        for conn in connections:
             try:
-                while self.is_running:
-                    data = src.recv(8192)
-                    if not data:
-                        break
-
-                    # Nếu là chiều Server -> Client, áp dụng giới hạn băng thông và rớt gói
-                    if is_server_to_client:
-                        # 1. Bóp băng thông
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            conn.close()
+ 
+    def _handle_proxy(self, client: socket.socket):
+        try:
+            target = socket.create_connection((self.target_host, self.target_port), timeout=2)
+            target.settimeout(None)
+        except OSError:
+            with self._lock:
+                self._connections.discard(client)
+            client.close()
+            return
+ 
+        with self._lock:
+            if client not in self._connections:
+                target.close()
+                return
+            self._connections.add(target)
+ 
+        def forward(src: socket.socket, dst: socket.socket, limit: bool):
+            try:
+                while data := src.recv(8192):
+                    if limit:
                         self.limiter.limit(len(data))
-
-                        # 2. Mô phỏng rớt gói (Packet Loss ngẫu nhiên)
-                        if self.loss_rate > 0 and random.random() < self.loss_rate:
-                            # Đột ngột ngắt kết nối để mô phỏng rớt kết nối mạng / mất gói
+                        # A dropped response is modelled as an interrupted TCP connection.
+                        if self.loss_rate and random.random() < self.loss_rate:
                             break
-
                     dst.sendall(data)
-            except Exception:
+            except OSError:
                 pass
             finally:
-                src.close()
-                dst.close()
-
-        # Luồng 1: Client -> Server
-        threading.Thread(target=forward, args=(client_sock, target_sock, False), daemon=True).start()
-        # Luồng 2: Server -> Client (áp dụng Rate Limiter + Packet Loss)
-        threading.Thread(target=forward, args=(target_sock, client_sock, True), daemon=True).start()
-
+                with self._lock:
+                    self._connections.difference_update((client, target))
+                self._close(client, target)
+ 
+        threading.Thread(target=forward, args=(client, target, False), daemon=True).start()
+        forward(target, client, True)
+ 
+    def disconnect(self):
+        """Drop open streams but keep accepting new connections."""
+        with self._lock:
+            connections = tuple(self._connections)
+            self._connections.clear()
+        self._close(*connections)
+ 
     def stop(self):
-        self.is_running = False
-        if self._server_sock:
-            try:
-                self._server_sock.close()
-            except Exception:
-                pass
-
-
+        self._stopped.set()
+        if self._listener is not None:
+            self._listener.close()
+        self.disconnect()
+        if self.is_alive():
+            self.join()
+ 
+ 
 class NetworkRouter:
     """Mô phỏng toàn bộ Router R với các kênh nối tới S1, S2, S3."""
     def __init__(self, routes_config: List[Dict[str, Any]]):

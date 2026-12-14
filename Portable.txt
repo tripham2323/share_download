@@ -6,6 +6,11 @@ Demo mot may:
 1. Mo ShareDownload-Demo.exe. Ba tab S1/S2/S3 co kho tach rieng.
 2. Cho dong config.dat co xac nhan tu ca ba may.
 3. Mo ShareDownload-Client.exe > Kho tep > config.dat > Tai tep.
+ 
+Phong lab mang:
+Mo Dang tai > Phong lab mang. Thu ngat S3, lam cham S2, mo phong mat
+phan hoi TCP hoac so thoi gian tai tu 1 va 3 nguon. Lab chay rieng
+tren may nay, khong dung kho LAN va khong de lai tep ket qua.
 
 Ba may LAN:
 1. Mo ShareDownload-Server.exe tren moi may va chon S1, S2 hoac S3.
