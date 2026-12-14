@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
 import threading
 from checkpoint import CheckpointIdentity, ResumeConflict, load_checkpoint, state_path_for
 from PySide6.QtCore import QObject, Signal, Slot
 
 from client import (
-    ClientConfig, DownloadController, DownloadError, DownloadEvent, DownloadResult, download,
+    ClientConfig, DownloadController, DownloadError, DownloadEvent, DownloadResult, FileMetadata, download,
     query_metadata, select_consistent_servers,
 )
 from desktop.chunk_map import ChunkTrace
@@ -58,7 +60,7 @@ class MetadataWorker(QObject):
                     self.status.emit(endpoint.name, "Khác phiên bản tệp")
             part = self.config.output.with_name(self.config.output.name + ".part")
             state = state_path_for(part)
-            if part.exists() or state.exists():
+            if state.exists():
                 chunks = build_chunks(metadata.file_size, self.config.chunk_size)
                 identity = CheckpointIdentity(metadata.filename, metadata.file_size,
                                               metadata.file_sha256, self.config.chunk_size)
@@ -85,7 +87,7 @@ class MetadataWorker(QObject):
             )
         except Exception as exc:
             part = self.config.output.with_name(self.config.output.name + ".part")
-            if part.exists() or state_path_for(part).exists():
+            if state_path_for(part).exists():
                 self.resume_state.emit(ResumePreview("unavailable", reason=str(exc)))
             self.finished.emit(f"Không thể chọn nguồn tải: {exc}", exc)
 
@@ -131,22 +133,48 @@ class DownloadWorker(QObject):
     failed = Signal(object)
 
     def __init__(self, config: ClientConfig, controller: DownloadController,
-                 resume: bool = False, *, overwrite: bool = False):
+                 resume: bool = False, *, overwrite: bool = False, expected: FileMetadata | None = None,
+                 partial_dir: Path | None = None):
         super().__init__()
         self.config = config
         self.controller = controller
         self.resume = resume
         self.overwrite = overwrite
+        self.expected = expected
+        self.partial_dir = partial_dir
         self.progress = TransferProgress(self.status.emit)
 
     def snapshot(self):
         return self.progress.snapshot()
 
+    def _recover_published(self) -> DownloadResult | None:
+        expected, path = self.expected, self.config.output
+        if expected is None or path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            digest = sha256()
+            remaining = expected.file_size
+            while block := stream.read(min(1_048_576, remaining + 1)):
+                self.controller.check()
+                remaining -= len(block)
+                if remaining < 0:
+                    return None
+                digest.update(block)
+        self.controller.check()
+        if remaining or digest.hexdigest() != expected.file_sha256:
+            return None
+        return DownloadResult(path, expected.file_sha256, expected.file_size, {}, {}, {},
+                              tuple(source.name for source in self.config.servers))
+ 
     @Slot()
     def run(self) -> None:
         try:
-            self.finished.emit(download(self.config, event_callback=self.progress.event,
-                                        controller=self.controller, resume=self.resume,
-                                        save_checkpoint=True, overwrite=self.overwrite))
+            result = self._recover_published()
+            if result is None:
+                result = download(self.config, event_callback=self.progress.event,
+                                  controller=self.controller, resume=self.resume,
+                                  save_checkpoint=True, overwrite=self.overwrite, expected=self.expected,
+                                  partial_dir=self.partial_dir)
+            self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(exc)

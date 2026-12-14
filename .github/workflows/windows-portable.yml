@@ -40,6 +40,7 @@ jobs:
           tests/test_desktop.py tests/test_lan_discovery.py tests/test_lan_desktop.py
           tests/test_chunk_map.py
           tests/test_release_store.py tests/test_release_cluster.py tests/test_release_client.py
+          tests/test_transfer_queue.py tests/test_release_reuse.py tests/test_release_share.py
       - run: python build_portable.py
       - uses: actions/upload-artifact@v4
         with:

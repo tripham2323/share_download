@@ -52,7 +52,7 @@ def test_catalogue_and_batch_keep_versions_and_part_named_items_separate(tmp_pat
         config = ClientConfig(sources, 'placeholder', root, chunk_size=4)
         for version, expected, release in (('v1', b'first', first), ('v2', b'second', second)):
             offer = next(item for item in offers if item.summary['version'] == version)
-            manifest = fetch_manifest(offer, 1, 1, control)
+            manifest, _ = fetch_manifest(offer, 1, 1, control)
             selected = manifest.files if version == 'v1' else manifest.files[:1]
             if version == 'v1':
                 # A transfer that failed before its first chunk can leave this alone.

@@ -132,6 +132,7 @@ class DownloadEvent:
     error_code: str = ""
     verified_chunk_ids: tuple[int, ...] = ()
     source_names: tuple[str, ...] = ()
+    file_sha256: str = ""
 
 
 @dataclass(slots=True)
@@ -300,6 +301,7 @@ def download(
     save_checkpoint: bool = False,
     expected: FileMetadata | None = None,
     overwrite: bool = False,
+    partial_dir: Path | None = None,
 ) -> DownloadResult:
     control = controller or DownloadController()
     control.check()
@@ -308,7 +310,7 @@ def download(
             if not overwrite and (config.output.exists() or config.output.is_symlink()):
                 raise DownloadError(f"destination already exists: {config.output}", code="OUTPUT_EXISTS")
             return _download_locked(config, progress_callback, event_callback, control,
-                                    resume, save_checkpoint, expected, overwrite)
+                                    resume, save_checkpoint, expected, overwrite, partial_dir)
     except OutputBusyError as exc:
         raise DownloadError(f"another download is using: {config.output}", code="OUTPUT_BUSY") from exc
  
@@ -322,6 +324,7 @@ def _download_locked(
     save_checkpoint: bool,
     expected: FileMetadata | None,
     overwrite: bool,
+    partial_dir: Path | None,
 ) -> DownloadResult:
     event_lock = threading.Lock()
 
@@ -339,16 +342,17 @@ def _download_locked(
             raise DownloadError("Không có nguồn khớp với phiên bản đã chọn.", code="METADATA_CONFLICT")
         metadata = expected
     chunks = build_chunks(metadata.file_size, config.chunk_size)
-    part_path = config.output.with_name(config.output.name + ".part")
+    workspace = config.output if partial_dir is None else partial_dir / config.output.name
+    part_path = workspace.with_name(workspace.name + ".part")
     identity = CheckpointIdentity(metadata.filename, metadata.file_size,
                                   metadata.file_sha256, config.chunk_size)
     if resume:
         verified = load_checkpoint(part_path, identity, chunks)
         if not part_path.exists():
-            prepare_part_file(config.output, metadata.file_size)
+            prepare_part_file(workspace, metadata.file_size)
     else:
         state_path_for(part_path).unlink(missing_ok=True)
-        prepare_part_file(config.output, metadata.file_size)
+        prepare_part_file(workspace, metadata.file_size)
         verified = {}
     scheduler = ChunkScheduler(chunks, completed_ids=frozenset(verified))
     checkpoint = CheckpointStore(part_path, identity, verified) if resume or save_checkpoint else None
@@ -358,7 +362,8 @@ def _download_locked(
                            verified_bytes=sum(chunks[chunk_id].length for chunk_id in verified),
                            message=f"{metadata.file_size} bytes; SHA-256 {metadata.file_sha256}",
                            verified_chunk_ids=tuple(verified),
-                           source_names=tuple(endpoint.name for endpoint in config.servers)))
+                           source_names=tuple(endpoint.name for endpoint in config.servers),
+                           file_sha256=metadata.file_sha256))
     responded = {endpoint for endpoint, _ in metadata_results}
     for endpoint in config.servers:
         if endpoint in responded and endpoint not in endpoints:

@@ -28,7 +28,10 @@ Ba may LAN:
 Goi co phien ban:
 1. Tren server: Tao goi > chon tep, ten, phien ban va pham vi > Cong bo.
 2. Tren client: Kho tep > Goi phat hanh > chon ban > Tai ca goi hoac
-   Tai tep da chon. Chon lai cung ban va thu muc de tai tiep.
+   Tai tep da chon. Xem hang doi, tiep tuc va lich su o Phien tai.
+- De cap nhat goi, chon dung lai tep tu thu muc cua ban truoc.
+- Chia se QR luu anh hoac sao chep lien ket. Ben nhan dan lien ket vao Mo lien ket.
+- transfer-queue.sqlite3 chua duong dan cuc bo; khong phat tan lai tep nay.
 
 server-data chua du lieu va thong tin rieng. Khong phat tan lai
 thu muc da chay server-data, loi moi rieng, hoac tep da tai.

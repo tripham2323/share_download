@@ -56,8 +56,25 @@ máy hiện tại. Gói đã công bố không bị ghi đè. Bảng **Gói phá
 số máy xác nhận bản sao, không phải số máy đang online.
 
 Trên client, mở **Kho tệp → Gói phát hành**, chọn phiên bản, rồi **Tải cả gói**
-hoặc **Tải tệp đã chọn**. Khi gián đoạn, chọn lại cùng phiên bản và cùng thư
-mục: app giữ các tệp đã xác minh và tiếp tục tệp còn dở theo checkpoint.
+hoặc **Tải tệp đã chọn**. Chọn **Chỉ thêm vào hàng đợi** để lưu tác vụ mà chưa chạy.
+Để cập nhật từ bản đã tải, bật **Dùng lại tệp từ thư mục của bản trước** rồi chọn
+thư mục chứa các tệp cũ. Ứng dụng báo số tệp có thể dùng lại và dung lượng cần tải;
+chỉ dùng lại tệp khớp SHA-256 và không chỉnh sửa bản cũ.
+ 
+Chọn **Chia sẻ QR…** để sao chép liên kết hoặc lưu ảnh QR. Người nhận dán nội dung
+quét được vào **Kho tệp → Gói phát hành → Mở liên kết…**, kiểm tra địa chỉ rồi xác nhận
+kết nối. Liên kết ghim đúng phiên bản và SHA-256 manifest, chỉ dùng khi người nhận
+truy cập được các địa chỉ LAN đó. Liên kết không chứa thông tin xác thực của cụm.
+ 
+### Hàng đợi và lịch sử tải
+ 
+Mở **Phiên tải** để chạy hàng đợi, dừng tác vụ hiện tại hoặc tiếp tục / thử lại.
+Một tác vụ chạy tại một thời điểm; các nguồn trong tác vụ vẫn truyền song song.
+**Đang tải → Thêm vào hàng đợi** lưu tệp lẻ để chạy sau. Khi mở lại ứng dụng,
+tác vụ từng chạy được đánh dấu **Đã dừng**; tiếp tục từ các chunk đã xác minh,
+không tự khởi chạy. Tab **Lịch sử** giữ đường dẫn, lỗi và SHA-256 (tệp lẻ hoặc
+manifest gói). Cơ sở dữ liệu `transfer-queue.sqlite3` nằm cạnh ứng dụng và chứa
+đường dẫn cục bộ; không chia sẻ cùng bộ portable.
 
 ## Tính năng
 
