@@ -124,6 +124,7 @@ class DownloadEvent:
     verified_bytes: int = 0
     chunk_id: int | None = None
     message: str = ""
+    error_code: str = ""
 
 
 @dataclass(slots=True)
@@ -235,28 +236,31 @@ def query_metadata(
             finally:
                 if controller is not None:
                     controller.unregister(sock)
-    except (OSError, ConnectionError, ProtocolError) as exc:
-        raise DownloadError(f"{endpoint.name}: metadata request failed: {exc}") from exc
+    except (OSError, ProtocolError) as exc:
+        code = "INVALID_METADATA" if isinstance(exc, ProtocolError) else "SOURCE_UNREACHABLE"
+        raise DownloadError(f"{endpoint.name}: metadata request failed: {exc}", code=code) from exc
 
     if payload:
-        raise DownloadError(f"{endpoint.name}: metadata response has a payload")
+        raise DownloadError(f"{endpoint.name}: metadata response has a payload", code="INVALID_METADATA")
     if header["type"] == "ERROR":
+        remote_code = header.get("code")
+        code = "FILE_NOT_FOUND" if remote_code == "FILE_NOT_FOUND" else "INVALID_METADATA"
         raise DownloadError(
-            f"{endpoint.name}: {header.get('code', 'ERROR')}: "
-            f"{header.get('message', 'metadata request failed')}"
+            f"{endpoint.name}: {remote_code}: {header.get('message', 'metadata request failed')}",
+            code=code,
         )
     if header["type"] != "FILE_INFO_RESPONSE" or header.get("status") != "OK":
-        raise DownloadError(f"{endpoint.name}: invalid metadata response")
+        raise DownloadError(f"{endpoint.name}: invalid metadata response", code="INVALID_METADATA")
 
     filename = header.get("filename")
     file_size = header.get("file_size")
     file_sha256 = header.get("file_sha256")
     if filename != config.filename:
-        raise DownloadError(f"{endpoint.name}: metadata filename mismatch")
+        raise DownloadError(f"{endpoint.name}: metadata filename mismatch", code="INVALID_METADATA")
     if isinstance(file_size, bool) or not isinstance(file_size, int) or file_size < 0:
-        raise DownloadError(f"{endpoint.name}: invalid file size")
+        raise DownloadError(f"{endpoint.name}: invalid file size", code="INVALID_METADATA")
     if not _is_sha256(file_sha256):
-        raise DownloadError(f"{endpoint.name}: invalid SHA-256")
+        raise DownloadError(f"{endpoint.name}: invalid SHA-256", code="INVALID_METADATA")
 
     return endpoint, FileMetadata(filename, file_size, file_sha256.lower())
 
@@ -287,6 +291,7 @@ def download(
     controller: DownloadController | None = None,
     resume: bool = False,
     save_checkpoint: bool = False,
+    expected: FileMetadata | None = None,
 ) -> DownloadResult:
     event_lock = threading.Lock()
 
@@ -299,7 +304,13 @@ def download(
 
     metadata_results = _query_all_metadata(config, emit, control)
     control.check()
-    metadata, endpoints = select_consistent_servers(metadata_results)
+    if expected is None:
+        metadata, endpoints = select_consistent_servers(metadata_results)
+    else:
+        endpoints = [endpoint for endpoint, item in metadata_results if item == expected]
+        if not endpoints:
+            raise DownloadError("Không có nguồn khớp với phiên bản đã chọn.", code="METADATA_CONFLICT")
+        metadata = expected
     chunks = build_chunks(metadata.file_size, config.chunk_size)
     part_path = config.output.with_name(config.output.name + ".part")
     identity = CheckpointIdentity(metadata.filename, metadata.file_size,
@@ -320,11 +331,8 @@ def download(
                        message=f"{metadata.file_size} bytes; SHA-256 {metadata.file_sha256}"))
     responded = {endpoint for endpoint, _ in metadata_results}
     for endpoint in config.servers:
-        if endpoint not in endpoints:
-            unavailable = endpoint not in responded
-            emit(DownloadEvent("server_unavailable" if unavailable else "server_excluded",
-                               server=endpoint.name,
-                               message="No metadata response" if unavailable else "Different file version"))
+        if endpoint in responded and endpoint not in endpoints:
+            emit(DownloadEvent("server_excluded", server=endpoint.name, message="Different file version"))
     control.check()
     stats = {endpoint.name: _WorkerStats() for endpoint in endpoints}
 
@@ -425,8 +433,8 @@ def _query_all_metadata(
                 results.append(future.result())
             except DownloadError as exc:
                 if emit is not None:
-                    emit(DownloadEvent("server_failed", server=futures[future].name,
-                                       message=str(exc)))
+                    emit(DownloadEvent("server_unavailable", server=futures[future].name,
+                                       message=str(exc), error_code=exc.code))
     return results
 
 

@@ -9,10 +9,18 @@ from checkpoint import CheckpointIdentity, ResumeConflict, load_checkpoint, stat
 from PySide6.QtCore import QObject, Signal, Slot
 
 from client import (
-    ClientConfig, DownloadController, DownloadEvent, DownloadResult, download,
+    ClientConfig, DownloadController, DownloadError, DownloadEvent, DownloadResult, download,
     query_metadata, select_consistent_servers,
 )
 from file_utils import build_chunks
+
+
+def source_status(code: str, fallback: str) -> str:
+    return {
+        "FILE_NOT_FOUND": "Máy đang chạy, chưa có tệp",
+        "SOURCE_UNREACHABLE": "Không kết nối được",
+        "INVALID_METADATA": "Phản hồi không hợp lệ",
+    }.get(code, fallback)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +48,8 @@ class MetadataWorker(QObject):
             try:
                 responses.append(query_metadata(endpoint, self.config))
                 self.status.emit(endpoint.name, "Đã kết nối")
-            except Exception as exc:
-                self.status.emit(endpoint.name, f"Không phản hồi: {exc}")
+            except DownloadError as exc:
+                self.status.emit(endpoint.name, f"{source_status(exc.code, 'Lỗi kiểm tra nguồn')}: {exc}")
         try:
             metadata, selected = select_consistent_servers(responses)
             for endpoint, _ in responses:
@@ -81,6 +89,36 @@ class MetadataWorker(QObject):
             self.finished.emit(f"Không thể chọn nguồn tải: {exc}", exc)
 
 
+class TransferProgress:
+    def __init__(self, status):
+        self.status = status
+        self._lock = threading.Lock()
+        self._latest: DownloadEvent | None = None
+        self._bytes: dict[str, int] = defaultdict(int)
+        self._chunks: dict[str, int] = defaultdict(int)
+
+    def event(self, event: DownloadEvent) -> None:
+        if event.kind == "chunk":
+            with self._lock:
+                self._latest = event
+                self._bytes[event.server or ""] += event.bytes_delta
+                self._chunks[event.server or ""] += 1
+        else:
+            self.status(event)
+
+    def snapshot(self) -> tuple[DownloadEvent | None, dict[str, int], dict[str, int]]:
+        with self._lock:
+            latest = self._latest
+            self._latest = None
+            return latest, dict(self._bytes), dict(self._chunks)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._latest = None
+            self._bytes.clear()
+            self._chunks.clear()
+
+
 class DownloadWorker(QObject):
     status = Signal(object)
     finished = Signal(object)
@@ -92,30 +130,15 @@ class DownloadWorker(QObject):
         self.config = config
         self.controller = controller
         self.resume = resume
-        self._lock = threading.Lock()
-        self._latest: DownloadEvent | None = None
-        self._bytes: dict[str, int] = defaultdict(int)
-        self._chunks: dict[str, int] = defaultdict(int)
+        self.progress = TransferProgress(self.status.emit)
 
-    def _event(self, event: DownloadEvent) -> None:
-        if event.kind == "chunk":
-            with self._lock:
-                self._latest = event
-                self._bytes[event.server or ""] += event.bytes_delta
-                self._chunks[event.server or ""] += 1
-        else:
-            self.status.emit(event)
-
-    def snapshot(self) -> tuple[DownloadEvent | None, dict[str, int], dict[str, int]]:
-        with self._lock:
-            latest = self._latest
-            self._latest = None
-            return latest, dict(self._bytes), dict(self._chunks)
+    def snapshot(self):
+        return self.progress.snapshot()
 
     @Slot()
     def run(self) -> None:
         try:
-            self.finished.emit(download(self.config, event_callback=self._event,
+            self.finished.emit(download(self.config, event_callback=self.progress.event,
                                         controller=self.controller, resume=self.resume,
                                         save_checkpoint=True))
         except Exception as exc:
